@@ -1,143 +1,103 @@
-// Every sound is made here from oscillators and noise: wind, a slow pad that
-// warms as braziers are lit, fire, the robot's motor, and each effect.
+// Every sound is made here from oscillators and noise: the weight of the
+// water, the tide, slow chords that brighten as the pens fill, the diver's
+// breath, the shepherd's chime, and the moray.
 // Everything connects to the kit's output, so volume and pause just work.
 import type { Kit } from '../platform/kit/types';
 
-export type SoundName = 'pulse' | 'empty' | 'dash' | 'ignite' | 'hiss' | 'die' | 'bite' | 'bell' | 'slam' | 'rumble' | 'wound' | 'win' | 'lose' | 'gate' | 'ready';
+export type SoundName = 'chime' | 'still' | 'flare' | 'kick' | 'penned' | 'closed' | 'leaves' | 'coil' | 'strike' | 'catch' | 'drop' | 'eaten' | 'bite' | 'driven' | 'tide' | 'ready' | 'win' | 'lose';
 
 export interface SoundState {
-  /** 0 to 1: how many braziers burn. */
+  /** 0 to 1: how full the pens are. */
   warmth: number;
-  /** 0 to 1: how fast the robot is rolling. */
+  /** 0 to 1: how fast the diver swims. */
   speed: number;
-  /** 0 to 1: how close the nearest burning brazier is. */
-  fire: number;
-  /** 0 to 1: how close the nearest wisp is. */
+  /** 0 to 1: how close the moray is while it hunts. */
   danger: number;
+  /** 0 in slack water, 1 as the tide turns. */
+  tide: number;
+  playing: boolean;
 }
 
 export interface Sound {
   update(dt: number, state: SoundState): void;
-  play(name: SoundName): void;
-  /** The rising tone while a brazier is being lit. 0 stops it. */
-  channel(progress: number): void;
+  play(name: SoundName, step?: number): void;
 }
 
-const D = 146.83;
-const semitone = (n: number): number => D * Math.pow(2, n / 12);
-// Four slow chords over D: bare and cold. The warm notes are added as the garden lights up.
-const CHORDS: number[][] = [[-12, -5, 0, 3], [-16, -9, -4, 3], [-14, -7, -2, 5], [-17, -10, -5, 2]];
-const BRIGHT: number[][] = [[12, 15, 19, 24], [8, 12, 15, 20], [10, 14, 17, 22], [7, 11, 14, 19]];
+const ROOT = 130.81;
+const note = (n: number): number => ROOT * Math.pow(2, n / 12);
+// Four slow chords, open and low. The chime and the pens are tuned to the scale they share.
+const CHORDS: number[][] = [[-12, -5, 2, 4], [-15, -8, 0, 7], [-10, -3, 5, 9], [-17, -5, 0, 4]];
+const SCALE = [12, 14, 16, 19, 21, 24, 26, 28, 31, 33, 36, 38, 40, 43, 45, 48];
 
 export function createSound(kit: Kit): Sound {
   const { ctx, out } = kit.audio;
   const dry = ctx.createGain();
-  dry.gain.value = 1;
   dry.connect(out);
 
-  // A generated room: decaying noise.
-  const seconds = 2.6;
-  const impulse = ctx.createBuffer(2, Math.floor(ctx.sampleRate * seconds), ctx.sampleRate);
+  // The room is water: a long, dull tail.
+  const impulse = ctx.createBuffer(2, Math.floor(ctx.sampleRate * 3.2), ctx.sampleRate);
   for (let channel = 0; channel < 2; channel += 1) {
     const data = impulse.getChannelData(channel);
+    let low = 0;
     for (let i = 0; i < data.length; i += 1) {
       const t = i / data.length;
-      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, 3.2);
+      low += (Math.random() * 2 - 1 - low) * (0.5 - t * 0.38);
+      data[i] = low * Math.pow(1 - t, 2.6) * 1.6;
     }
   }
-  const reverb = ctx.createConvolver();
-  reverb.buffer = impulse;
+  const room = ctx.createConvolver();
+  room.buffer = impulse;
   const wet = ctx.createGain();
-  wet.gain.value = 0.32;
-  reverb.connect(wet).connect(out);
+  wet.gain.value = 0.42;
+  room.connect(wet).connect(out);
   const send = ctx.createGain();
-  send.gain.value = 1;
-  send.connect(reverb);
+  send.connect(room);
 
-  const noiseBuffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
-  const noiseData = noiseBuffer.getChannelData(0);
-  for (let i = 0; i < noiseData.length; i += 1) noiseData[i] = Math.random() * 2 - 1;
-  const noiseLoop = (): AudioBufferSourceNode => {
-    const node = ctx.createBufferSource();
-    node.buffer = noiseBuffer;
-    node.loop = true;
-    node.start();
-    return node;
+  const hiss = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+  const grains = hiss.getChannelData(0);
+  for (let i = 0; i < grains.length; i += 1) grains[i] = Math.random() * 2 - 1;
+  const band = (type: BiquadFilterType, frequency: number, q: number, level: number): { filter: BiquadFilterNode; gain: GainNode } => {
+    const source = ctx.createBufferSource();
+    source.buffer = hiss;
+    source.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = type;
+    filter.frequency.value = frequency;
+    filter.Q.value = q;
+    const gain = ctx.createGain();
+    gain.gain.value = level;
+    source.connect(filter).connect(gain).connect(dry);
+    source.start(0, Math.random());
+    return { filter, gain };
   };
+  const deep = band('lowpass', 140, 0.6, 0.34);
+  const surge = band('bandpass', 320, 0.8, 0.06);
+  const swim = band('bandpass', 620, 0.9, 0);
 
-  // Wind: two bands of noise that swell and shift.
-  const windFilter = ctx.createBiquadFilter();
-  windFilter.type = 'bandpass';
-  windFilter.frequency.value = 420;
-  windFilter.Q.value = 0.7;
-  const windGain = ctx.createGain();
-  windGain.gain.value = 0.12;
-  noiseLoop().connect(windFilter).connect(windGain).connect(dry);
-  windGain.connect(send);
-  const lowFilter = ctx.createBiquadFilter();
-  lowFilter.type = 'lowpass';
-  lowFilter.frequency.value = 110;
-  const lowGain = ctx.createGain();
-  lowGain.gain.value = 0.22;
-  noiseLoop().connect(lowFilter).connect(lowGain).connect(dry);
-
-  // Pad: four voices, two detuned saws each, through one filter that opens with warmth.
   const padFilter = ctx.createBiquadFilter();
   padFilter.type = 'lowpass';
-  padFilter.frequency.value = 320;
-  padFilter.Q.value = 0.8;
+  padFilter.frequency.value = 420;
   const padGain = ctx.createGain();
-  padGain.gain.value = 0.0;
+  padGain.gain.value = 0;
   padFilter.connect(padGain).connect(dry);
   padGain.connect(send);
-  const voices: OscillatorNode[][] = CHORDS[0].map((note) => [-5, 6].map((cents) => {
+  const voices = CHORDS[0].map((n) => [-6, 5].map((cents) => {
     const osc = ctx.createOscillator();
     osc.type = 'sawtooth';
-    osc.frequency.value = semitone(note);
+    osc.frequency.value = note(n);
     osc.detune.value = cents;
     osc.connect(padFilter);
     osc.start();
     return osc;
   }));
 
-  // Fire bed and the motor.
-  const fireFilter = ctx.createBiquadFilter();
-  fireFilter.type = 'bandpass';
-  fireFilter.frequency.value = 900;
-  fireFilter.Q.value = 0.4;
-  const fireGain = ctx.createGain();
-  fireGain.gain.value = 0;
-  noiseLoop().connect(fireFilter).connect(fireGain).connect(dry);
-  const motor = ctx.createOscillator();
-  motor.type = 'sawtooth';
-  motor.frequency.value = 52;
-  const motorFilter = ctx.createBiquadFilter();
-  motorFilter.type = 'lowpass';
-  motorFilter.frequency.value = 340;
-  const motorGain = ctx.createGain();
-  motorGain.gain.value = 0;
-  motor.connect(motorFilter).connect(motorGain).connect(dry);
-  motor.start();
-
-  // The lighting tone.
-  const lightTone = ctx.createOscillator();
-  lightTone.type = 'triangle';
-  const lightGain = ctx.createGain();
-  lightGain.gain.value = 0;
-  lightTone.connect(lightGain).connect(dry);
-  lightGain.connect(send);
-  lightTone.start();
-
-  // Heartbeat-like throb when something is close.
-  const dread = ctx.createOscillator();
-  dread.type = 'sine';
-  dread.frequency.value = 49;
+  // The moray: two low notes that beat against each other.
   const dreadGain = ctx.createGain();
   dreadGain.gain.value = 0;
-  dread.connect(dreadGain).connect(dry);
-  dread.start();
+  dreadGain.connect(dry);
+  for (const f of [46, 49.2]) { const osc = ctx.createOscillator(); osc.type = 'triangle'; osc.frequency.value = f; osc.connect(dreadGain); osc.start(); }
 
-  const tone = (type: OscillatorType, from: number, to: number, start: number, length: number, peak: number, echo = 0.3, attack = 0.008) => {
+  const tone = (type: OscillatorType, from: number, to: number, start: number, length: number, peak: number, echo = 0.3, attack = 0.008): void => {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = type;
@@ -151,12 +111,12 @@ export function createSound(kit: Kit): Sound {
     osc.start(start);
     osc.stop(start + length + 0.05);
   };
-  const hush = (kind: BiquadFilterType, from: number, to: number, start: number, length: number, peak: number, echo = 0.2, attack = 0.01, q = 0.8) => {
-    const node = ctx.createBufferSource();
-    node.buffer = noiseBuffer;
-    node.loop = true;
+  const wash = (type: BiquadFilterType, from: number, to: number, start: number, length: number, peak: number, echo = 0.2, attack = 0.01, q = 0.8): void => {
+    const source = ctx.createBufferSource();
+    source.buffer = hiss;
+    source.loop = true;
     const filter = ctx.createBiquadFilter();
-    filter.type = kind;
+    filter.type = type;
     filter.Q.value = q;
     filter.frequency.setValueAtTime(from, start);
     if (to !== from) filter.frequency.exponentialRampToValueAtTime(to, start + length);
@@ -164,104 +124,73 @@ export function createSound(kit: Kit): Sound {
     gain.gain.setValueAtTime(0.0001, start);
     gain.gain.exponentialRampToValueAtTime(peak, start + attack);
     gain.gain.exponentialRampToValueAtTime(0.0001, start + length);
-    node.connect(filter).connect(gain).connect(dry);
+    source.connect(filter).connect(gain).connect(dry);
     if (echo > 0) { const e = ctx.createGain(); e.gain.value = echo; gain.connect(e).connect(send); }
-    node.start(start, Math.random());
-    node.stop(start + length + 0.05);
+    source.start(start, Math.random());
+    source.stop(start + length + 0.05);
+  };
+  /** A struck bell: a few partials that are not quite in tune with each other. */
+  const bell = (n: number, start: number, peak: number, length: number): void => {
+    for (const [ratio, level, last] of [[1, 1, 1], [2.01, 0.45, 0.7], [2.76, 0.3, 0.5], [5.4, 0.12, 0.25]]) tone('sine', note(n) * ratio, note(n) * ratio, start, length * last, peak * level, 0.8, 0.004);
+  };
+  const bubbles = (start: number, amount: number, peak: number): void => {
+    for (let i = 0; i < amount; i += 1) { const f = 380 + Math.random() * 700; tone('sine', f, f * 1.9, start + i * 0.055 + Math.random() * 0.05, 0.07 + Math.random() * 0.06, peak * (0.5 + Math.random() * 0.5), 0.4, 0.01); }
   };
 
   let chord = 0;
   let chordAt = 0;
-  let beatAt = 0;
-  let crackleAt = 0;
+  let dropAt = 0;
+  let breathAt = 0;
   let clock = 0;
-  let last: SoundState = { warmth: 0, speed: 0, fire: 0, danger: 0 };
 
   return {
     update(dt, state) {
-      last = state;
       clock += dt;
       const now = ctx.currentTime;
-      windFilter.frequency.setTargetAtTime(380 + Math.sin(clock * 0.11) * 160 + Math.sin(clock * 0.37) * 90, now, 0.4);
-      windGain.gain.setTargetAtTime(0.1 + Math.sin(clock * 0.19) * 0.045 + Math.sin(clock * 0.53) * 0.02 - state.warmth * 0.03, now, 0.4);
-      padFilter.frequency.setTargetAtTime(300 + state.warmth * 1500, now, 1.2);
-      padGain.gain.setTargetAtTime(0.05 + state.warmth * 0.035, now, 1.5);
-      fireGain.gain.setTargetAtTime(state.fire * 0.16, now, 0.3);
-      motorGain.gain.setTargetAtTime(state.speed * 0.05, now, 0.08);
-      motor.frequency.setTargetAtTime(50 + state.speed * 46, now, 0.1);
-      dreadGain.gain.setTargetAtTime(state.danger * 0.22 * (0.55 + 0.45 * Math.sin(clock * 7.5)), now, 0.05);
-
+      deep.gain.gain.setTargetAtTime(0.3 + Math.sin(clock * 0.23) * 0.06 + state.tide * 0.12, now, 0.5);
+      surge.filter.frequency.setTargetAtTime(280 + Math.sin(clock * 0.31) * 120 + state.tide * 260, now, 0.5);
+      surge.gain.gain.setTargetAtTime(0.05 + Math.sin(clock * 0.41) * 0.025 + state.tide * 0.12, now, 0.5);
+      swim.gain.gain.setTargetAtTime(state.speed * 0.045 * (0.7 + 0.3 * Math.sin(clock * 6)), now, 0.09);
+      padFilter.frequency.setTargetAtTime(360 + state.warmth * 1300 - state.tide * 120, now, 1);
+      padGain.gain.setTargetAtTime(0.042 + state.warmth * 0.02, now, 1.4);
+      dreadGain.gain.setTargetAtTime(state.danger * 0.2, now, 0.25);
       if (now >= chordAt) {
-        chordAt = now + 9;
+        chordAt = now + 8.5;
         chord = (chord + 1) % CHORDS.length;
-        voices.forEach((pair, v) => pair.forEach((osc) => osc.frequency.setTargetAtTime(semitone(CHORDS[chord][v]), now, 1.4)));
+        voices.forEach((pair, v) => pair.forEach((osc) => osc.frequency.setTargetAtTime(note(CHORDS[chord][v]), now, 1.2)));
       }
-      // Plucked notes over the pad, more of them as the garden warms.
-      if (beatAt < now - 1) beatAt = now;
-      while (beatAt < now + 0.15) {
-        if (Math.random() < 0.12 + last.warmth * 0.7) {
-          const notes = BRIGHT[chord];
-          const pick = notes[Math.floor(Math.random() * notes.length)] - (Math.random() < 0.3 ? 12 : 0);
-          tone('triangle', semitone(pick), semitone(pick), beatAt, 1.6, 0.035 + last.warmth * 0.03, 0.9, 0.01);
-        }
-        beatAt += 0.6;
+      if (dropAt < now - 1) dropAt = now;
+      while (dropAt < now + 0.15) {
+        if (Math.random() < 0.2 + state.warmth * 0.5) { const n = SCALE[Math.floor(Math.random() * 8)]; tone('sine', note(n), note(n), dropAt, 1.9, 0.028 + state.warmth * 0.02, 1, 0.02); }
+        dropAt += 0.7;
       }
-      if (crackleAt < now - 1) crackleAt = now;
-      while (crackleAt < now + 0.1) {
-        if (last.fire > 0.05) hush('highpass', 1800 + Math.random() * 2500, 1800, crackleAt, 0.03 + Math.random() * 0.04, last.fire * (0.05 + Math.random() * 0.12), 0, 0.002);
-        crackleAt += 0.04 + Math.random() * 0.22;
+      if (breathAt < now - 6) breathAt = now + 1;
+      if (state.playing && now >= breathAt) {
+        breathAt = now + 3.8 - state.speed;
+        wash('bandpass', 900, 1500, now, 0.9, 0.028, 0.2, 0.35, 2.4);
+        bubbles(now + 1.25, 5, 0.03);
       }
     },
-    channel(progress) {
-      const now = ctx.currentTime;
-      lightGain.gain.setTargetAtTime(progress > 0 ? 0.07 : 0, now, 0.04);
-      lightTone.frequency.setTargetAtTime(semitone(12) * (1 + progress), now, 0.05);
-    },
-    play(name) {
+    play(name, step = 0) {
       const now = ctx.currentTime + 0.005;
-      if (name === 'pulse') {
-        tone('sine', 190, 760, now, 0.5, 0.3, 0.6);
-        tone('sine', 90, 40, now, 0.45, 0.4, 0.1);
-        hush('bandpass', 900, 5200, now, 0.4, 0.22, 0.5);
-      } else if (name === 'empty') {
-        tone('square', 130, 100, now, 0.12, 0.05, 0);
-      } else if (name === 'dash') {
-        hush('bandpass', 500, 2600, now, 0.24, 0.3, 0.2, 0.02, 1.4);
-      } else if (name === 'ignite') {
-        hush('lowpass', 900, 160, now, 0.9, 0.6, 0.5, 0.03);
-        tone('sine', 70, 45, now, 0.6, 0.45, 0.1);
-        [0, 4, 7, 12, 16].forEach((n, i) => tone('triangle', semitone(n + 12), semitone(n + 12), now + 0.08 + i * 0.09, 1.8, 0.07, 1));
-      } else if (name === 'hiss') {
-        hush('highpass', 2400, 5200, now, 0.75, 0.16, 0.3, 0.5);
-      } else if (name === 'die') {
-        tone('sine', 640, 80, now, 0.42, 0.16, 0.6);
-        hush('bandpass', 2400, 500, now, 0.35, 0.12, 0.4);
-      } else if (name === 'bite') {
-        tone('square', 120, 48, now, 0.26, 0.24, 0.2);
-        hush('lowpass', 500, 120, now, 0.3, 0.5, 0.2);
-      } else if (name === 'bell') {
-        const partials: Array<[number, number, number]> = [[0.5, 0.3, 7], [1, 0.34, 6], [2, 0.2, 4.4], [2.76, 0.13, 3], [5.4, 0.07, 1.8], [8.9, 0.04, 1]];
-        for (const [ratio, peak, length] of partials) tone('sine', D * ratio, D * ratio, now, length, peak, 0.7, 0.004);
-        hush('bandpass', 2600, 2600, now, 0.08, 0.2, 0.4, 0.002);
-      } else if (name === 'slam') {
-        tone('sine', 82, 28, now, 0.9, 0.7, 0.3);
-        hush('lowpass', 420, 80, now, 0.8, 0.7, 0.5);
-      } else if (name === 'rumble') {
-        tone('sawtooth', 36, 62, now, 1.4, 0.16, 0.3, 1.1);
-      } else if (name === 'wound') {
-        tone('sawtooth', 220, 60, now, 0.7, 0.14, 0.7);
-        tone('sawtooth', 233, 55, now, 0.7, 0.12, 0.7);
-        hush('bandpass', 1500, 300, now, 0.6, 0.2, 0.6);
-      } else if (name === 'win') {
-        [0, 4, 7, 12, 16, 19, 24].forEach((n, i) => tone('triangle', semitone(n), semitone(n), now + i * 0.15, 2.4, 0.13, 1));
-      } else if (name === 'lose') {
-        [7, 3, 0, -5].forEach((n, i) => tone('triangle', semitone(n - 12), semitone(n - 12.4), now + i * 0.34, 1.8, 0.16, 0.9, 0.03));
-      } else if (name === 'gate') {
-        hush('lowpass', 150, 240, now, 2.8, 0.5, 0.4, 0.3);
-        tone('sawtooth', 44, 58, now, 2.8, 0.1, 0.3, 0.4);
-      } else if (name === 'ready') {
-        tone('sine', semitone(19), semitone(19), now, 0.25, 0.04, 0.5);
-      }
+      if (name === 'chime') { bell(19, now, 0.17, 2.6); bell(24, now + 0.16, 0.13, 2.4); bell(28, now + 0.32, 0.1, 2.2); }
+      else if (name === 'still') tone('triangle', 200, 150, now, 0.12, 0.09, 0.1);
+      else if (name === 'flare') { wash('lowpass', 3800, 240, now, 1, 0.55, 0.6, 0.008); tone('sine', 150, 44, now, 0.7, 0.5, 0.3); tone('triangle', 1250, 420, now, 0.5, 0.08, 0.8); }
+      else if (name === 'kick') { wash('bandpass', 380, 1300, now, 0.36, 0.34, 0.3, 0.03, 1.1); bubbles(now + 0.06, 6, 0.06); }
+      else if (name === 'penned') { const n = SCALE[Math.min(SCALE.length - 1, step)]; bell(n, now, 0.15, 1.8); bubbles(now + 0.05, 4, 0.05); }
+      else if (name === 'closed') { [0, 4, 7, 12, 16].forEach((n, i) => bell(n + 12, now + i * 0.11, 0.13, 2.8)); wash('lowpass', 260, 700, now, 1.2, 0.22, 0.5, 0.2); }
+      else if (name === 'leaves') { tone('sawtooth', 52, 38, now, 1.8, 0.12, 0.6, 0.5); wash('lowpass', 180, 420, now, 1.6, 0.3, 0.5, 0.5); }
+      else if (name === 'coil') { wash('highpass', 1600, 4600, now, 0.85, 0.15, 0.4, 0.6); tone('sawtooth', 70, 118, now, 0.85, 0.12, 0.3, 0.6); }
+      else if (name === 'strike') { wash('bandpass', 1500, 260, now, 0.4, 0.55, 0.4, 0.01, 1); tone('sine', 130, 40, now, 0.35, 0.4, 0.2); }
+      else if (name === 'catch') { tone('square', 150, 62, now, 0.22, 0.14, 0.3); bell(13, now + 0.02, 0.12, 1.1); bell(18, now + 0.1, 0.1, 1.1); }
+      else if (name === 'drop') { [12, 16, 19, 24].forEach((n, i) => bell(n, now + i * 0.07, 0.12, 1.4)); bubbles(now, 9, 0.06); }
+      else if (name === 'eaten') { tone('sine', note(7), note(-5), now, 1.4, 0.16, 0.9, 0.02); tone('sine', note(3), note(-9), now + 0.12, 1.5, 0.13, 0.9, 0.02); wash('lowpass', 300, 90, now, 0.9, 0.4, 0.5); }
+      else if (name === 'bite') { tone('square', 118, 44, now, 0.3, 0.2, 0.2); wash('lowpass', 620, 130, now, 0.35, 0.6, 0.3); bubbles(now + 0.05, 14, 0.07); }
+      else if (name === 'driven') { tone('sawtooth', 210, 52, now, 0.8, 0.13, 0.7); wash('bandpass', 1700, 320, now, 0.7, 0.24, 0.6); }
+      else if (name === 'tide') { tone('sine', note(-12), note(-12), now, 2.8, 0.34, 0.7, 0.12); tone('sine', note(-5), note(-5), now + 0.02, 2.4, 0.16, 0.7, 0.12); }
+      else if (name === 'ready') tone('sine', note(31), note(31), now, 0.3, 0.035, 0.6);
+      else if (name === 'win') [0, 4, 7, 12, 16, 19, 24, 28].forEach((n, i) => bell(n + 7, now + i * 0.15, 0.13, 3));
+      else [7, 4, 0, -5, -12].forEach((n, i) => tone('triangle', note(n), note(n - 0.4), now + i * 0.36, 2, 0.16, 0.9, 0.04));
     },
   };
 }

@@ -1,5 +1,6 @@
 // What the game draws on the kit's HUD canvas: where the open pens are and how
-// full, where the moray is, and which way the seahorses out of view have gone.
+// full, where the moray and the crab are, where there is air, which way the
+// seahorses out of view have gone, and what each thing the player did was worth.
 // All of it stays inside the part of the view the kit leaves alone, which the
 // kit reports every frame, so it fits a wide view and a phone held either way.
 import * as THREE from 'three';
@@ -7,13 +8,23 @@ import type { HudLayout } from '../platform/kit/types';
 
 export interface Marker {
   x: number; y: number; z: number;
-  kind: 'pen' | 'moray' | 'seahorse';
+  kind: 'pen' | 'shut' | 'moray' | 'crab' | 'vent' | 'seahorse';
   /** Beside the marker. */
   text: string;
 }
 
 const point = new THREE.Vector3();
-const COLOR: Record<Marker['kind'], string> = { pen: '#ffc873', moray: '#ff8f9b', seahorse: '#ffe3a8' };
+const COLOR: Record<Marker['kind'], string> = { pen: '#ffc873', shut: '#7ff2cf', moray: '#ff8f9b', crab: '#ffa07f', vent: '#93e6ff', seahorse: '#ffe3a8' };
+
+/** A few words that rise from where something happened. */
+export interface Floater {
+  x: number; y: number; z: number;
+  text: string;
+  color: string;
+  /** Seconds since it appeared. */
+  age: number;
+}
+export const FLOAT_TIME = 1.5;
 
 export function clearOverlay(canvas: HTMLCanvasElement): void {
   const ctx = canvas.getContext('2d');
@@ -22,7 +33,7 @@ export function clearOverlay(canvas: HTMLCanvasElement): void {
 
 interface Box { x: number; y: number; w: number; h: number }
 
-export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera: THREE.PerspectiveCamera, markers: Marker[]): void {
+export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera: THREE.PerspectiveCamera, markers: Marker[], floaters: Floater[], still: boolean): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -40,6 +51,25 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera
   const line = wide ? 20 : 18;
   const placed: Box[] = [];
   const clash = (b: Box): boolean => placed.some((p) => Math.abs(p.x - b.x) < (p.w + b.w) / 2 && Math.abs(p.y - b.y) < (p.h + b.h) / 2);
+
+  ctx.textAlign = 'center';
+  ctx.strokeStyle = 'rgba(2, 16, 22, 0.75)';
+  ctx.lineWidth = 3.5;
+  for (const f of floaters) {
+    point.set(f.x, f.y, f.z).project(camera);
+    if (point.z > 1) continue;
+    const w = ctx.measureText(f.text).width;
+    const x = (point.x * 0.5 + 0.5) * layout.width;
+    const y = (0.5 - point.y * 0.5) * layout.height - (still ? 0 : f.age * 34);
+    const box: Box = { x, y, w: w + 8, h: line };
+    if (x - w / 2 < left || x + w / 2 > right || y < high + line || y > low - line || clash(box)) continue;
+    placed.push(box);
+    ctx.globalAlpha = Math.min(1, (FLOAT_TIME - f.age) * 2.5);
+    ctx.fillStyle = f.color;
+    ctx.strokeText(f.text, x, y);
+    ctx.fillText(f.text, x, y);
+  }
+  ctx.globalAlpha = 1;
 
   for (const marker of markers) {
     point.set(marker.x, marker.y, marker.z).applyMatrix4(camera.matrixWorldInverse);

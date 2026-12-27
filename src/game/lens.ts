@@ -25,6 +25,7 @@ void main() {
   vec2 bend = vec2(sin(vUv.y * 13.0 + uTime * 1.1), cos(vUv.x * 11.0 + uTime * 0.9)) * 0.0011 * uBend * edge.x * edge.y;
   vec3 color = texture2D(tDiffuse, vUv + bend).rgb;
   float corner = smoothstep(0.32, 0.86, length((vUv - 0.5) * vec2(1.05, 1.0)));
+  color = mix(color, color * vec3(0.8, 0.84, 1.42) + vec3(0.0, 0.004, 0.02), uTide * 0.8);
   color *= 1.0 - corner * (0.6 + uTide * 0.2);
   color = mix(color, vec3(0.5, 0.03, 0.06) * (0.35 + dot(color, vec3(0.4))), corner * uHurt);
   gl_FragColor = vec4(color, 1.0);

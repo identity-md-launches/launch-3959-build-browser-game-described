@@ -46,6 +46,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
     uFocus: { value: new THREE.Vector3(START.x, 3, START.z) },
     uCaustic: { value: causticTexture(kit) },
     uCausticLight: { value: new THREE.Color(0.5, 0.88, 0.95) },
+    uSurge: { value: 0 },
   };
 
   // ---- water and light -----------------------------------------------------
@@ -254,6 +255,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
     update(dt, time, focus, turn) {
       uniforms.uTime.value = time;
       uniforms.uFocus.value.copy(focus);
+      uniforms.uSurge.value += (turn - uniforms.uSurge.value) * Math.min(1, dt);
       water.lerp(wanted.copy(slackWater).lerp(turnedWater, turn), Math.min(1, dt * 1.5));
       fog.color.copy(water);
       sun.intensity = 1.55 - turn * 0.6;

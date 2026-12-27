@@ -4,7 +4,7 @@
 // Everything connects to the kit's output, so volume and pause just work.
 import type { Kit } from '../platform/kit/types';
 
-export type SoundName = 'chime' | 'still' | 'flare' | 'kick' | 'penned' | 'closed' | 'leaves' | 'coil' | 'strike' | 'catch' | 'drop' | 'eaten' | 'bite' | 'driven' | 'tide' | 'ready' | 'win' | 'lose';
+export type SoundName = 'chime' | 'still' | 'flare' | 'kick' | 'penned' | 'closed' | 'leaves' | 'coil' | 'strike' | 'catch' | 'drop' | 'eaten' | 'bite' | 'driven' | 'tide' | 'ready' | 'sting' | 'wake' | 'stun' | 'parry' | 'crab' | 'snip' | 'toss' | 'ram' | 'burst' | 'lit' | 'wave' | 'low' | 'shove' | 'surge' | 'win' | 'lose';
 
 export interface SoundState {
   /** 0 to 1: how full the pens are. */
@@ -15,6 +15,12 @@ export interface SoundState {
   danger: number;
   /** 0 in slack water, 1 as the tide turns. */
   tide: number;
+  /** 0 to 1: how far the run has built. Brings in the drum. */
+  drive: number;
+  /** 0 to 1: the lantern is held up. */
+  lure: number;
+  /** 0 to 1: breathing at a vent. */
+  vent: number;
   playing: boolean;
 }
 
@@ -97,6 +103,14 @@ export function createSound(kit: Kit): Sound {
   dreadGain.connect(dry);
   for (const f of [46, 49.2]) { const osc = ctx.createOscillator(); osc.type = 'triangle'; osc.frequency.value = f; osc.connect(dreadGain); osc.start(); }
 
+  // The lantern held up: a soft fifth that swells. The vent: a rush of bubbles.
+  const lureGain = ctx.createGain();
+  lureGain.gain.value = 0;
+  lureGain.connect(dry);
+  lureGain.connect(send);
+  for (const n of [12, 19, 24.06]) { const osc = ctx.createOscillator(); osc.type = 'sine'; osc.frequency.value = note(n); osc.connect(lureGain); osc.start(); }
+  const fizz = band('bandpass', 1500, 0.7, 0);
+
   const tone = (type: OscillatorType, from: number, to: number, start: number, length: number, peak: number, echo = 0.3, attack = 0.008): void => {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -142,6 +156,8 @@ export function createSound(kit: Kit): Sound {
   let dropAt = 0;
   let breathAt = 0;
   let clock = 0;
+  let beatAt = 0;
+  let beat = 0;
 
   return {
     update(dt, state) {
@@ -154,6 +170,18 @@ export function createSound(kit: Kit): Sound {
       padFilter.frequency.setTargetAtTime(360 + state.warmth * 1300 - state.tide * 120, now, 1);
       padGain.gain.setTargetAtTime(0.042 + state.warmth * 0.02, now, 1.4);
       dreadGain.gain.setTargetAtTime(state.danger * 0.2, now, 0.25);
+      lureGain.gain.setTargetAtTime(state.lure * 0.045 * (1 + Math.sin(clock * 5) * 0.25), now, 0.12);
+      fizz.gain.gain.setTargetAtTime(state.vent * 0.1, now, 0.12);
+      // A drum like a heart, that comes in as the run builds and quickens at the end.
+      if (beatAt < now - 1) beatAt = now;
+      while (state.playing && state.drive > 0.05 && beatAt < now + 0.12) {
+        const strong = beat % 4 === 0;
+        if (strong || beat % 4 === 1 || (state.drive > 0.6 && beat % 2 === 0)) tone('sine', strong ? 82 : 66, 38, beatAt, 0.26, 0.07 + state.drive * (strong ? 0.2 : 0.12), 0.15);
+        if (state.drive > 0.75 && beat % 2 === 1) wash('highpass', 5200, 3600, beatAt, 0.07, 0.022 * state.drive, 0.2);
+        if (state.drive > 0.4 && beat % 8 === 6) tone('triangle', note(CHORDS[chord][1]), note(CHORDS[chord][1]), beatAt, 0.5, 0.05 * state.drive, 0.4);
+        beat += 1;
+        beatAt += 0.46 - state.drive * 0.14;
+      }
       if (now >= chordAt) {
         chordAt = now + 8.5;
         chord = (chord + 1) % CHORDS.length;
@@ -188,6 +216,20 @@ export function createSound(kit: Kit): Sound {
       else if (name === 'bite') { tone('square', 118, 44, now, 0.3, 0.2, 0.2); wash('lowpass', 620, 130, now, 0.35, 0.6, 0.3); bubbles(now + 0.05, 14, 0.07); }
       else if (name === 'driven') { tone('sawtooth', 210, 52, now, 0.8, 0.13, 0.7); wash('bandpass', 1700, 320, now, 0.7, 0.24, 0.6); }
       else if (name === 'tide') { tone('sine', note(-12), note(-12), now, 2.8, 0.34, 0.7, 0.12); tone('sine', note(-5), note(-5), now + 0.02, 2.4, 0.16, 0.7, 0.12); }
+      else if (name === 'sting') { [0, 0.05, 0.1, 0.17].forEach((t) => tone('sawtooth', 900 + Math.random() * 900, 180, now + t, 0.07, 0.1, 0.4)); tone('sine', 520, 120, now, 0.4, 0.14, 0.6); }
+      else if (name === 'wake') { bell(24, now, 0.1, 0.9); bell(31, now + 0.08, 0.08, 0.9); }
+      else if (name === 'stun') { [0, 0.06, 0.12, 0.2, 0.3].forEach((t) => tone('sawtooth', 1300 - t * 1800, 90, now + t, 0.1, 0.12, 0.5)); tone('sine', 190, 40, now, 0.9, 0.35, 0.5); bell(26, now + 0.1, 0.1, 1.5); }
+      else if (name === 'parry') { tone('sine', 210, 48, now, 0.32, 0.5, 0.3); wash('bandpass', 2100, 500, now, 0.25, 0.4, 0.4); [19, 26].forEach((n, i) => bell(n, now + i * 0.06, 0.14, 1.2)); }
+      else if (name === 'crab') [0, 0.12, 0.24, 0.42].forEach((t) => wash('bandpass', 2300, 1500, now + t, 0.05, 0.3, 0.3, 0.004, 5));
+      else if (name === 'snip') { wash('highpass', 2600, 5200, now, 0.06, 0.2, 0.25, 0.004); tone('square', 640, 420, now + 0.05, 0.04, 0.05, 0.2); }
+      else if (name === 'toss') { tone('triangle', 240, 620, now, 0.28, 0.2, 0.4); wash('bandpass', 700, 1800, now, 0.24, 0.3, 0.3); bubbles(now + 0.05, 7, 0.05); }
+      else if (name === 'ram') { tone('sine', 105, 34, now, 0.6, 0.6, 0.4); wash('lowpass', 900, 160, now, 0.4, 0.5, 0.5); tone('triangle', 310, 170, now, 0.3, 0.12, 0.5); }
+      else if (name === 'burst') { wash('bandpass', 2600, 300, now, 0.8, 0.5, 0.6); [16, 11, 7, 2].forEach((n, i) => bell(n, now + i * 0.1, 0.13, 1.4)); }
+      else if (name === 'lit') { [7, 12, 19].forEach((n, i) => bell(n, now + i * 0.13, 0.12, 2.4)); }
+      else if (name === 'wave') { [12, 19, 16, 24, 28].forEach((n, i) => bell(n, now + i * 0.09, 0.06, 1.6)); }
+      else if (name === 'low') { tone('sine', 74, 44, now, 0.16, 0.34, 0.1); tone('sine', 68, 42, now + 0.2, 0.16, 0.24, 0.1); }
+      else if (name === 'shove') wash('bandpass', 500, 1500, now, 0.4, 0.2, 0.5, 0.05, 2);
+      else if (name === 'surge') { wash('lowpass', 140, 900, now, 3.4, 0.6, 0.6, 1.4); [-12, -5, 0].forEach((n) => tone('sawtooth', note(n), note(n), now + 0.3, 3.2, 0.07, 0.7, 0.8)); }
       else if (name === 'ready') tone('sine', note(31), note(31), now, 0.3, 0.035, 0.6);
       else if (name === 'win') [0, 4, 7, 12, 16, 19, 24, 28].forEach((n, i) => bell(n + 7, now + i * 0.15, 0.13, 3));
       else [7, 4, 0, -5, -12].forEach((n, i) => tone('triangle', note(n), note(n - 0.4), now + i * 0.36, 2, 0.16, 0.9, 0.04));

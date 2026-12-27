@@ -1,16 +1,19 @@
 // The moray. It waits in its den, slides out along the reef, picks the
 // seahorse furthest from help, coils (that is the warning), and strikes. What
 // it catches it carries home, and until it gets there the diver can make it
-// let go: with the flare, or by kicking into it.
+// let go: with the flare, or by kicking into it. A kick into it as it coils
+// breaks the strike. A jellyfish in the way of the strike leaves it stunned. As
+// the tide turns it gives up on strays and rams the nets of the full pens.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
 import { BOULDERS, DEN, PEN_RADIUS, RULES, seabed, turnTo } from './layout';
 import type { Flock, Horse } from './flock';
+import type { Jellies } from './jelly';
 import type { Pen } from './pens';
 import { taperTube } from './shapes';
 import { eelTextures } from './textures';
 
-export type EelMood = 'den' | 'prowl' | 'coil' | 'strike' | 'carry' | 'recoil' | 'flee' | 'slip';
+export type EelMood = 'den' | 'prowl' | 'coil' | 'strike' | 'carry' | 'recoil' | 'flee' | 'slip' | 'stun';
 
 export interface EelContext {
   diverX: number;
@@ -20,16 +23,26 @@ export interface EelContext {
   pace: number;
   flock: Flock;
   pens: Pen[];
+  jellies: Jellies;
+  /** False at the very start: it stays in its den. */
+  awake: boolean;
+  /** The tide is turning: it goes for the nets. */
+  ramming: boolean;
 }
 
 export interface EelEvents {
   leaves(): void;
-  coils(atDiver: boolean): void;
+  coils(atDiver: boolean, atPen: boolean): void;
   strikes(): void;
   catches(horse: Horse): void;
   drops(horse: Horse): void;
   eats(horse: Horse): void;
   bites(fromX: number, fromZ: number): boolean;
+  /** The diver kicked into it as it coiled. */
+  parried(): void;
+  /** It ran into a jellyfish. */
+  stung(): void;
+  rams(pen: Pen): void;
 }
 
 const LINKS = 40;
@@ -51,6 +64,9 @@ export class Eel {
   private rethink = 0;
   private prey: Horse | null = null;
   private atDiver = false;
+  /** Which pen it means to ram, or -1. */
+  private net = -1;
+  private lastNet = -1;
   private grudge = 0;
   private heardFor = 0;
   private heardX = 0;
@@ -132,9 +148,13 @@ export class Eel {
     this.grudge = 0;
     this.heardFor = 0;
     this.warning = 0;
+    this.net = -1;
+    this.lastNet = -1;
   }
 
   get hunting(): boolean { return this.mood !== 'den' && this.mood !== 'slip'; }
+  /** The pen it is after, or -1. */
+  get pen(): number { return this.hunting ? this.net : -1; }
   /** Dangerous right now to anything small. */
   get threatening(): boolean { return this.mood === 'coil' || this.mood === 'strike'; }
 
@@ -152,6 +172,7 @@ export class Eel {
     this.letGo(events);
     this.mood = 'flee';
     this.warning = 0;
+    if (this.net >= 0) { this.lastNet = this.net; this.net = -1; }
     return true;
   }
 
@@ -179,6 +200,7 @@ export class Eel {
 
   private pick(c: EelContext): void {
     let best = -Infinity;
+    const before = this.prey;
     this.prey = null;
     for (const h of c.flock.horses) {
       if (h.state !== 'free') continue;
@@ -188,7 +210,8 @@ export class Eel {
       let score = alone * 0.8 + guard * 0.7 - Math.hypot(h.x - this.x, h.z - this.z) * 0.4;
       if (c.flock.hidden(h)) score -= 9;
       if (this.heardFor > 0 && Math.hypot(h.x - this.heardX, h.z - this.heardZ) < 14) score += 14;
-      if (h === this.prey) score += 2;
+      if (h === before) score += 2;
+      if (h.numb > 0) score += 10;
       if (score > best) { best = score; this.prey = h; }
     }
   }
@@ -207,8 +230,9 @@ export class Eel {
     const toDiver = Math.hypot(c.diverX - this.x, c.diverZ - this.z);
 
     if (this.mood === 'den') {
-      this.wait -= dt;
-      if (this.wait <= 0 && c.flock.count('free') > 0) {
+      if (c.awake) this.wait -= dt;
+      if (c.ramming) this.wait = Math.min(this.wait, 4);
+      if (this.wait <= 0 && (c.flock.count('free') > 0 || c.ramming)) {
         this.mood = 'prowl';
         this.rest = 1.5;
         this.rethink = 0;
@@ -216,6 +240,8 @@ export class Eel {
       }
     } else if (this.mood === 'prowl') {
       this.rethink -= dt;
+      if (c.ramming && c.pens.every((p) => p.closed)) { this.stalkNet(dt, c, events); this.clear(c); this.follow(dt); return; }
+      this.net = -1;
       if (this.rethink <= 0 || !this.prey || this.prey.state !== 'free') { this.pick(c); this.rethink = 1.6; }
       this.grudge = toDiver < 6.5 ? this.grudge + dt : Math.max(0, this.grudge - dt * 0.5);
       if (!this.prey) { this.mood = 'flee'; return; }
@@ -225,8 +251,10 @@ export class Eel {
     } else if (this.mood === 'coil') {
       this.wait -= dt;
       this.warning = 1;
-      const tx = this.atDiver || !this.prey ? c.diverX : this.prey.x;
-      const tz = this.atDiver || !this.prey ? c.diverZ : this.prey.z;
+      if (c.diverKicking && toDiver < 3) { this.warning = 0; this.settle(5); events.parried(); this.clear(c); this.follow(dt); return; }
+      const aim = this.net >= 0 ? c.pens[this.net] : this.prey;
+      const tx = this.atDiver || !aim ? c.diverX : aim.x;
+      const tz = this.atDiver || !aim ? c.diverZ : aim.z;
       this.speed += (0.7 - this.speed) * Math.min(1, dt * 6);
       if (this.wait > 0.2) this.heading = turnTo(this.heading, Math.atan2(tx - this.x, tz - this.z), 5 * dt);
       this.x += Math.sin(this.heading) * this.speed * dt;
@@ -239,7 +267,14 @@ export class Eel {
       this.z += Math.cos(this.heading) * this.speed * dt;
       const mouthX = this.x + Math.sin(this.heading) * 0.9;
       const mouthZ = this.z + Math.cos(this.heading) * 0.9;
-      if (Math.hypot(c.diverX - mouthX, c.diverZ - mouthZ) < 1.6 && !c.diverKicking && events.bites(this.x, this.z)) {
+      if (c.jellies.touching(mouthX, mouthZ, 0.5)) {
+        this.stun(events);
+      } else if (this.net >= 0 && Math.hypot(this.x - c.pens[this.net].x, this.z - c.pens[this.net].z) < PEN_RADIUS + 1.7) {
+        const pen = c.pens[this.net];
+        this.settle(2.8);
+        events.rams(pen);
+        if (!pen.closed) { this.lastNet = this.net; this.net = -1; }
+      } else if (Math.hypot(c.diverX - mouthX, c.diverZ - mouthZ) < 1.6 && !c.diverKicking && events.bites(this.x, this.z)) {
         this.settle(6);
       } else {
         for (const h of c.flock.horses) {
@@ -266,14 +301,45 @@ export class Eel {
         this.mood = 'slip';
         this.wait = 1.8;
       }
+    } else if (this.mood === 'stun') {
+      this.wait -= dt;
+      this.speed *= Math.max(0, 1 - dt * 5);
+      this.heading += Math.sin(this.wait * 9) * dt * 1.4;
+      if (this.wait <= 0) this.mood = 'flee';
     } else if (this.mood === 'flee') {
       if (this.swim(dt, DEN.x, DEN.z, 9.5, 4) < 1.8) { this.mood = 'slip'; this.wait = 1.6; }
     } else {
       this.slip(dt, c.pace);
     }
-    this.clear(c.pens);
+    // A jellyfish lit by a flare reaches it wherever it is.
+    if ((this.mood === 'prowl' || this.mood === 'coil' || this.mood === 'carry') && c.jellies.touching(this.x, this.z, 0.3)?.lit) this.stun(events);
+    this.clear(c);
     this.follow(dt);
     this.carry(dt);
+  }
+
+  private stun(events: EelEvents): void {
+    this.letGo(events);
+    this.mood = 'stun';
+    this.wait = 5;
+    this.warning = 0;
+    this.net = -1;
+    events.stung();
+  }
+
+  /** Round to the front of a full pen, then coil and strike at the net. */
+  private stalkNet(dt: number, c: EelContext, events: EelEvents): void {
+    if (this.net < 0) {
+      let best = Infinity;
+      c.pens.forEach((p, i) => {
+        const d = Math.hypot(p.x - this.x, p.z - this.z) + (i === this.lastNet ? 60 : 0) + Math.random() * 40;
+        if (d < best) { best = d; this.net = i; }
+      });
+      this.lastNet = this.net;
+    }
+    const pen = c.pens[this.net];
+    const gap = this.swim(dt, pen.x, pen.z, 5.6 * c.pace, 2.8);
+    if (this.rest <= 0 && gap < PEN_RADIUS + 5.4) { this.atDiver = false; this.coil(c, events); }
   }
 
   /** The menus are up: it goes home and stays there. */
@@ -282,15 +348,15 @@ export class Eel {
     if (this.mood === 'slip') this.slip(dt, 1);
     else if (this.mood !== 'den') { if (this.swim(dt, DEN.x, DEN.z, 4, 2.4) < 1.8) { this.mood = 'slip'; this.wait = 1.8; } }
     else this.wait = 11;
-    this.clear(pens);
+    this.around(pens);
     this.follow(dt);
     this.carry(dt);
   }
 
   private coil(c: EelContext, events: EelEvents): void {
     this.mood = 'coil';
-    this.wait = 0.95 / Math.sqrt(c.pace);
-    events.coils(this.atDiver);
+    this.wait = (this.net >= 0 ? 1.5 : 0.95) / Math.sqrt(c.pace);
+    events.coils(this.atDiver, this.net >= 0);
   }
 
   private settle(seconds: number): void {
@@ -308,8 +374,21 @@ export class Eel {
     if (this.wait <= 0) this.hide(12 / pace);
   }
 
-  /** It cannot pass through a pen or a boulder. */
-  private clear(pens: Pen[]): void {
+  /** It cannot pass through a pen or a boulder, and it swims round a jellyfish unless it is striking. */
+  private clear(c: EelContext): void {
+    this.around(c.pens);
+    if (this.mood !== 'prowl' && this.mood !== 'carry') return;
+    for (const j of c.jellies.list) {
+      if (!j.live) continue;
+      const dx = this.x - j.x;
+      const dz = this.z - j.z;
+      const d = Math.hypot(dx, dz) || 0.01;
+      const r = RULES.jellyReach + 1.2;
+      if (d < r) { this.x = j.x + (dx / d) * r; this.z = j.z + (dz / d) * r; }
+    }
+  }
+
+  private around(pens: Pen[]): void {
     const push = (x: number, z: number, r: number): void => {
       const dx = this.x - x;
       const dz = this.z - z;
@@ -371,9 +450,9 @@ export class Eel {
     this.body.computeVertexNormals();
     this.head.position.copy(first);
     this.head.rotation.set(this.mood === 'coil' ? -0.12 : 0, this.heading, Math.sin(this.wave) * 0.05);
-    const gape = this.mood === 'coil' ? 0.5 : this.mood === 'strike' ? 0.8 : this.mood === 'carry' ? 0.42 : 0.12 + Math.sin(this.wave * 0.7) * 0.06;
+    const gape = this.mood === 'stun' ? 0.7 : this.mood === 'coil' ? 0.5 : this.mood === 'strike' ? 0.8 : this.mood === 'carry' ? 0.42 : 0.12 + Math.sin(this.wave * 0.7) * 0.06;
     this.jaw.rotation.x += (gape - this.jaw.rotation.x) * Math.min(1, dt * 12);
-    this.eye.emissiveIntensity = 2.4 + this.warning * 5;
+    this.eye.emissiveIntensity = this.mood === 'stun' ? 0.3 : 2.4 + this.warning * 5;
   }
 
   /** How near it is to its den, for the marker: metres left to carry. */

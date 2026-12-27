@@ -8,6 +8,8 @@ export interface SeaUniforms {
   uFocus: { value: THREE.Vector3 };
   uCaustic: { value: THREE.Texture };
   uCausticLight: { value: THREE.Color };
+  /** 0 in slack water, 1 as the tide turns: how hard the kelp leans. */
+  uSurge: { value: number };
 }
 
 export interface SeaOptions {
@@ -28,7 +30,8 @@ const SWAY = `
   float k = clamp(position.y, 0.0, 1.0);
   float phase = root.x * 0.16 + root.z * 0.13;
   vec3 lean = vec3(sin(uTime * 0.8 + phase + k * 2.6), 0.0, cos(uTime * 0.62 + phase * 1.3 + k * 2.1)) * k * k * vec3(1.15, 0.0, 0.8);
-  lean.x += k * k * 0.7;
+  lean.x += k * k * (0.7 + uSurge * (2.0 + sin(uTime * 1.7 + phase * 0.6) * 0.8));
+  lean.z += k * k * uSurge * 1.1;
   vec2 away = root.xz - uFocus.xz;
   float near = 1.0 - smoothstep(0.4, 4.6, length(away));
   lean.xz += normalize(away + vec2(0.001)) * near * k * 2.6;
@@ -85,8 +88,9 @@ export function sea<T extends THREE.MeshStandardMaterial | THREE.MeshDepthMateri
     shader.uniforms.uFocus = u.uFocus;
     shader.uniforms.uCaustic = u.uCaustic;
     shader.uniforms.uCausticLight = u.uCausticLight;
+    shader.uniforms.uSurge = u.uSurge;
     const names = 'uniform float uTime;\nuniform vec3 uFocus;\nvarying vec3 vSea;\n';
-    shader.vertexShader = names + shader.vertexShader.replace('#include <project_vertex>', WORLD);
+    shader.vertexShader = names + 'uniform float uSurge;\n' + shader.vertexShader.replace('#include <project_vertex>', WORLD);
     if (options.sway) shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', SWAY);
     const flags = `${options.caustics ? '#define SEA_CAUSTICS\n' : ''}${options.glow ? '#define SEA_GLOW\n' : ''}`;
     shader.fragmentShader = flags + names + 'uniform sampler2D uCaustic;\nuniform vec3 uCausticLight;\n' + shader.fragmentShader.replace('#include <emissivemap_fragment>', LIGHT);

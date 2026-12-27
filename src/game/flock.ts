@@ -1,15 +1,17 @@
 // The seahorses. They keep loose company, drift with the tide, back away from
 // a diver who swims at them, come to the chime, and bolt from the flare and
-// the moray. Only one the shepherd has stirred will go into a pen.
+// the moray. Only one the shepherd has stirred will go into a pen. They come in
+// a wave at a time, and one that a jellyfish has stung hangs numb until the
+// diver brushes it awake.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
-import { BOULDERS, HERD_SPOTS, kelpAt, PEN_RADIUS, REACH, RULES, seabed } from './layout';
+import { BOULDERS, HERD_WAVES, kelpAt, PEN_RADIUS, REACH, RULES, seabed } from './layout';
 import { netPush, type Pen } from './pens';
 import { sea, type SeaUniforms } from './shading';
 import { merged, painted, taperTube } from './shapes';
 import { glowTexture, ringTextures } from './textures';
 
-export type HorseState = 'free' | 'penned' | 'held' | 'gone';
+export type HorseState = 'away' | 'free' | 'penned' | 'held' | 'gone';
 
 export interface Horse {
   state: HorseState;
@@ -22,6 +24,10 @@ export interface Horse {
   panic: number;
   /** Seconds left of having been stirred by the shepherd. */
   stirred: number;
+  /** Seconds left of being numb from a sting. */
+  numb: number;
+  /** 0 to 1: how far it has come in. */
+  shown: number;
   pen: number;
   slot: number;
   phase: number;
@@ -39,9 +45,20 @@ export interface FlockContext {
   currentX: number;
   currentZ: number;
   pens: Pen[];
+  /** The diver is holding the lantern up. */
+  lure: boolean;
+  /** Where the jellyfish are, to swim round. */
+  jellies: ReadonlyArray<{ x: number; z: number; live: boolean }>;
+  /** True where a jellyfish's sting reaches. */
+  stings(x: number, z: number): boolean;
+  stung(horse: Horse): void;
+  woke(horse: Horse): void;
   penned(horse: Horse, pen: Pen): void;
 }
 
+const WAVE = RULES.herd / HERD_WAVES.length;
+
+const NUMB = new THREE.Color(0x6a4cd0);
 const COLORS = [0xffb23e, 0xff8a4a, 0xffd36a, 0xff6f7d];
 
 function horseGeometry(): THREE.BufferGeometry {
@@ -95,6 +112,8 @@ export class Flock {
   private side = new THREE.Vector3();
   private scale = new THREE.Vector3();
   private tint = new THREE.Color();
+  /** Somewhere besides kelp that hides a seahorse from the moray. */
+  cover: (x: number, z: number) => boolean = () => false;
 
   constructor(kit: Kit, scene: THREE.Scene, uniforms: SeaUniforms) {
     const rings = ringTextures(kit);
@@ -117,22 +136,50 @@ export class Flock {
       this.mesh.setColorAt(i, tone);
       this.halo.setColorAt(i * 2, tone);
       this.halo.setColorAt(i * 2 + 1, tone);
-      this.horses.push({ state: 'free', x: 0, y: 0, z: 0, vx: 0, vz: 0, heading: 0, called: 0, panic: 0, stirred: 0, pen: -1, slot: 0, phase: i * 1.7, size: 0.92 + ((i * 5) % 7) * 0.035, glow: 1 });
+      this.horses.push({ state: 'free', x: 0, y: 0, z: 0, vx: 0, vz: 0, heading: 0, called: 0, panic: 0, stirred: 0, numb: 0, shown: 0, pen: -1, slot: 0, phase: i * 1.7, size: 0.92 + ((i * 5) % 7) * 0.035, glow: 1 });
     }
     this.reset();
   }
 
   reset(): void {
     this.horses.forEach((h, i) => {
-      const spot = HERD_SPOTS[i % HERD_SPOTS.length];
-      const a = (Math.floor(i / HERD_SPOTS.length) / 3) * Math.PI * 2 + i;
-      h.state = 'free';
+      const n = i % WAVE;
+      const spot = HERD_WAVES[Math.floor(i / WAVE)][Math.floor(n / 3)];
+      const a = ((n % 3) / 3) * Math.PI * 2 + i;
+      h.state = 'away';
+      h.numb = 0; h.shown = 0;
       h.x = spot.x + Math.cos(a) * 1.8;
       h.z = spot.z + Math.sin(a) * 1.8;
       h.y = seabed(h.x, h.z) + 1.7;
       h.vx = 0; h.vz = 0; h.heading = a;
       h.called = 0; h.panic = 0; h.stirred = 0; h.pen = -1; h.slot = 0; h.glow = 1;
     });
+  }
+
+  /** Bring in one wave, counted from 0. Returns the seahorses that came. */
+  bring(wave: number): Horse[] {
+    const came = this.horses.slice(wave * WAVE, (wave + 1) * WAVE).filter((h) => h.state === 'away');
+    for (const h of came) { h.state = 'free'; h.shown = 0; h.glow = 2.4; }
+    return came;
+  }
+
+  /** The net is open: the last few in slip out through the mouth. Returns them. */
+  escape(index: number, pen: Pen, amount: number): Horse[] {
+    const out = this.horses.filter((h) => h.state === 'penned' && h.pen === index).sort((a, b) => b.slot - a.slot).slice(0, amount);
+    out.forEach((h, i) => {
+      const a = pen.mouth + (i - (out.length - 1) / 2) * 0.5;
+      h.state = 'free';
+      h.pen = -1;
+      h.x = pen.x + Math.sin(a) * (PEN_RADIUS + 1.4);
+      h.z = pen.z + Math.cos(a) * (PEN_RADIUS + 1.4);
+      h.vx = Math.sin(a) * 6;
+      h.vz = Math.cos(a) * 6;
+      h.panic = 1.4;
+      h.stirred = 0;
+      h.called = 0;
+      h.glow = 2.6;
+    });
+    return out;
   }
 
   count(state: HorseState): number {
@@ -144,7 +191,7 @@ export class Flock {
   /** Ring the chime. The nearest few follow. Returns how many. */
   call(x: number, z: number): number {
     const far = (h: Horse): number => Math.hypot(h.x - x, h.z - z);
-    const near = this.horses.filter((h) => h.state === 'free' && far(h) < RULES.chimeReach).sort((a, b) => far(a) - far(b)).slice(0, RULES.chimeHolds);
+    const near = this.horses.filter((h) => h.state === 'free' && h.numb <= 0 && far(h) < RULES.chimeReach).sort((a, b) => far(a) - far(b)).slice(0, RULES.chimeHolds);
     for (const h of near) {
       h.called = RULES.chimeTime;
       h.panic = 0;
@@ -158,7 +205,7 @@ export class Flock {
   scatter(x: number, z: number, reach: number, seconds: number): void {
     for (const h of this.horses) {
       const d = Math.hypot(h.x - x, h.z - z);
-      if (h.state !== 'free' || d > reach) continue;
+      if (h.state !== 'free' || h.numb > 0 || d > reach) continue;
       h.panic = seconds;
       h.called = 0;
       h.vx = ((h.x - x) / (d || 1)) * 7;
@@ -168,14 +215,16 @@ export class Flock {
 
   update(dt: number, time: number, c: FlockContext): void {
     for (const h of this.horses) {
-      if (h.state === 'gone' || h.state === 'held') continue;
+      if (h.state === 'gone' || h.state === 'held' || h.state === 'away') continue;
+      h.shown = Math.min(1, h.shown + dt * 0.8);
       h.called = Math.max(0, h.called - dt);
       h.panic = Math.max(0, h.panic - dt);
       h.stirred = Math.max(0, h.stirred - dt);
       h.glow += (1 - h.glow) * Math.min(1, dt * 1.2);
       if (h.state === 'penned') this.rest(h, dt, time, c.pens[h.pen]);
+      else if (h.numb > 0) this.hang(h, dt, c);
       else this.roam(h, dt, time, c);
-      const bob = Math.sin(time * 1.6 + h.phase) * 0.22;
+      const bob = h.numb > 0 ? -0.7 : Math.sin(time * 1.6 + h.phase) * 0.22;
       h.y += (seabed(h.x, h.z) + 1.75 + bob - h.y) * Math.min(1, dt * 5);
       const speed = Math.hypot(h.vx, h.vz);
       if (speed > 0.25) {
@@ -197,6 +246,22 @@ export class Flock {
     h.vz += (wantZ * 1.2 - h.vz) * ease;
     h.x += h.vx * dt;
     h.z += h.vz * dt;
+  }
+
+  /** Numb: it hangs in the water and goes where the tide takes it. */
+  private hang(h: Horse, dt: number, c: FlockContext): void {
+    h.numb = Math.max(0, h.numb - dt);
+    const ease = Math.min(1, dt * 2);
+    h.vx += (c.currentX * 0.5 - h.vx) * ease;
+    h.vz += (c.currentZ * 0.5 - h.vz) * ease;
+    h.x += h.vx * dt;
+    h.z += h.vz * dt;
+    this.contain(h, c);
+    if (!c.playing || Math.hypot(h.x - c.diverX, h.z - c.diverZ) > 2.1) return;
+    h.numb = 0;
+    h.glow = 2.4;
+    h.stirred = 9;
+    c.woke(h);
   }
 
   private roam(h: Horse, dt: number, time: number, c: FlockContext): void {
@@ -221,6 +286,15 @@ export class Flock {
       const dx = h.x - c.diverX;
       const dz = h.z - c.diverZ;
       const d = Math.hypot(dx, dz) || 0.01;
+      if (c.lure && d < RULES.lureReach && h.panic <= 0) { h.called = Math.max(h.called, 0.4); h.stirred = 9; h.glow = Math.max(h.glow, 1.5); }
+      if (c.stings(h.x, h.z)) { h.numb = 14; h.called = 0; h.panic = 0; h.glow = 2.2; c.stung(h); return; }
+      // Left to itself it swims round a jellyfish. One that is following looks only at the light.
+      if (h.called <= 0) for (const j of c.jellies) {
+        const jx = h.x - j.x;
+        const jz = h.z - j.z;
+        const away = Math.hypot(jx, jz) || 0.01;
+        if (j.live && away < 4.6) { wx += (jx / away) * (4.6 - away) * 2.2; wz += (jz / away) * (4.6 - away) * 2.2; most = Math.max(most, 2.6); }
+      }
       if (h.called > 0) {
         // Come to the bell, but keep a body's length off it.
         const k = d > 2.8 ? Math.min(6.4, (d - 2.8) * 2.2 + 1) : -1.2;
@@ -248,7 +322,7 @@ export class Flock {
       const dx = pen.x - h.x;
       const dz = pen.z - h.z;
       const d = Math.hypot(dx, dz);
-      if (!c.playing || pen.closed || h.stirred <= 0 || d > PEN_RADIUS + 6.5) return;
+      if (!c.playing || !pen.lit || pen.closed || h.stirred <= 0 || d > PEN_RADIUS + 6.5) return;
       if (d < PEN_RADIUS - 1.1) {
         h.state = 'penned';
         h.pen = index;
@@ -266,6 +340,11 @@ export class Flock {
         wx += (dx / d) * k;
         wz += (dz / d) * k;
         most = Math.max(most, 4);
+      } else if (h.called > 0 && Math.hypot(pen.x - c.diverX, pen.z - c.diverZ) < PEN_RADIUS + 1) {
+        // The diver is inside and it is behind the net: it goes round to the mouth.
+        const way = off > 0 ? -1 : 1;
+        wx = (-dz / d) * way * 5 - (dx / d) * 0.6;
+        wz = (dx / d) * way * 5 - (dz / d) * 0.6;
       }
     });
     if (h.state !== 'free') return;
@@ -279,6 +358,11 @@ export class Flock {
     h.vz += (wz - h.vz) * ease;
     h.x += h.vx * dt;
     h.z += h.vz * dt;
+    this.contain(h, c);
+  }
+
+  /** Keeps it out of rock and nets and inside the cove. */
+  private contain(h: Horse, c: FlockContext): void {
     for (const b of BOULDERS) {
       const dx = h.x - b.x;
       const dz = h.z - b.z;
@@ -290,9 +374,9 @@ export class Flock {
     if (far > REACH) { h.x *= REACH / far; h.z *= REACH / far; }
   }
 
-  /** True when kelp is thick enough around it to hide it from the moray. */
+  /** True when kelp is thick enough around it to hide it from the moray, or it is in a vent's bubbles. */
   hidden(h: Horse): boolean {
-    return kelpAt(h.x, h.z) > 0.55;
+    return kelpAt(h.x, h.z) > 0.55 || this.cover(h.x, h.z);
   }
 
   /** Put every seahorse where it is now. They lean so that their side, not their crown, is what the camera sees. */
@@ -302,7 +386,7 @@ export class Flock {
     let lx = 0;
     let lz = 0;
     this.horses.forEach((h, i) => {
-      if (h.state === 'gone') {
+      if (h.state === 'gone' || h.state === 'away') {
         this.matrix.makeScale(0, 0, 0);
         this.mesh.setMatrixAt(i, this.matrix);
         this.halo.setMatrixAt(i * 2, this.matrix);
@@ -314,19 +398,20 @@ export class Flock {
       this.side.crossVectors(this.lift, this.ahead).normalize();
       this.ahead.crossVectors(this.side, this.lift).normalize();
       this.matrix.makeBasis(this.side, this.lift, this.ahead);
-      this.scale.setScalar(1.25 * h.size);
+      this.scale.setScalar(1.25 * h.size * (0.05 + h.shown * 0.95));
       this.matrix.scale(this.scale).setPosition(h.x, h.y, h.z);
       this.mesh.setMatrixAt(i, this.matrix);
       const pulse = 1 + Math.sin(time * 2.2 + h.phase) * 0.1;
       this.matrix.makeRotationFromQuaternion(camera.quaternion);
-      this.scale.setScalar(3.3 * pulse * (0.8 + h.glow * 0.25));
+      this.scale.setScalar(3.3 * pulse * (0.8 + h.glow * 0.25) * h.shown);
       this.matrix.scale(this.scale).setPosition(h.x, h.y, h.z);
       this.halo.setMatrixAt(i * 2, this.matrix);
       this.matrix.makeRotationX(-Math.PI / 2);
-      this.scale.setScalar(6 * pulse);
+      this.scale.setScalar(6 * pulse * h.shown);
       this.matrix.scale(this.scale).setPosition(h.x, seabed(h.x, h.z) + 0.25, h.z);
       this.halo.setMatrixAt(i * 2 + 1, this.matrix);
       this.tint.copy(this.tones[i]).multiplyScalar(0.55 + h.glow * 0.45);
+      if (h.numb > 0) this.tint.lerp(NUMB, 0.8);
       this.mesh.setColorAt(i, this.tint);
       this.halo.setColorAt(i * 2, this.tint);
       this.halo.setColorAt(i * 2 + 1, this.tint);

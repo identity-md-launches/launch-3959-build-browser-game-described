@@ -2,25 +2,40 @@
 // kelp forest into three pens before the tide turns, while a moray hunts the
 // strays.
 //
-// This file is the rules of the run. The place and its numbers are in
-// layout.ts, the cove in world.ts, the pens in pens.ts, the seahorses in
-// flock.ts, the moray in eel.ts, the diver in diver.ts, sound in audio.ts,
-// the picture in lens.ts and what is drawn over it in overlay.ts.
+// This file is the rules of the run, which has four parts. Slack water: one pen
+// is lit and the seahorses near it are easy. The ebb: the other two pens light,
+// more seahorses come in, and jellyfish with them. The race: the last wave is by
+// the moray's den, and a crab comes to cut the full nets. The turn: with all
+// three pens full the tide swings, and the nets have to hold until it is over.
+//
+// The place and its numbers are in layout.ts, the cove in world.ts, the pens in
+// pens.ts, the seahorses in flock.ts, the moray in eel.ts, the jellyfish in
+// jelly.ts, the crab in crab.ts, the air vents in vents.ts, the diver in
+// diver.ts, sound in audio.ts, the picture in lens.ts and what is drawn over it
+// in overlay.ts.
 import * as THREE from 'three';
 import type { Game, GameDefinition, InputState, Kit, RunResult } from '../platform/kit/types';
 import { createSound } from './audio';
+import { Crab, type CrabEvents } from './crab';
 import { buildDiver } from './diver';
 import { Eel, type EelContext, type EelEvents } from './eel';
-import { Flock, type FlockContext } from './flock';
-import { BOULDERS, kelpAt, NEEDED, REACH, RULES, seabed, START, turnTo } from './layout';
+import { Flock, type FlockContext, type Horse } from './flock';
+import { Jellies } from './jelly';
+import { BOULDERS, FIRST_PEN, HERD_WAVES, kelpAt, NEEDED, PEN_NAMES, PEN_RADIUS, REACH, RULES, seabed, START, turnTo, WATER_OPTION, waterFor } from './layout';
 import { createLens } from './lens';
-import { clearOverlay, drawOverlay, type Marker } from './overlay';
+import { clearOverlay, drawOverlay, FLOAT_TIME, type Floater, type Marker } from './overlay';
 import { Particles } from './particles';
-import { buildPens } from './pens';
+import { buildPens, type Pen } from './pens';
+import { Vents } from './vents';
 import { buildWorld } from './world';
 
 const VIEW_DISTANCE = 24;
 const VIEW_PITCH = 1.02;
+const VIEW_ANGLE = 45;
+const AMBER = '#ffc873';
+const GREEN = '#7ff2cf';
+const ROSE = '#ff8f9b';
+const BLUE = '#93e6ff';
 
 const clockText = (seconds: number): string => {
   const s = Math.max(0, Math.ceil(seconds));
@@ -29,13 +44,17 @@ const clockText = (seconds: number): string => {
 
 function setup(kit: Kit): Game {
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.5, 260);
+  const camera = new THREE.PerspectiveCamera(VIEW_ANGLE, 16 / 9, 0.5, 260);
   kit.renderer.toneMappingExposure = 1.12;
   const world = buildWorld(kit, scene);
   const pens = buildPens(kit, scene, world.uniforms);
   const diver = buildDiver(kit, scene);
   const flock = new Flock(kit, scene, world.uniforms);
   const eel = new Eel(kit, scene);
+  const jellies = new Jellies(kit, scene);
+  const crab = new Crab(kit, scene);
+  const vents = new Vents(kit, scene, world.uniforms);
+  flock.cover = (x, z) => vents.covers(x, z);
   const particles = new Particles(kit.quality === 'low' ? 500 : 1400);
   scene.add(particles.points);
   const sound = createSound(kit);
@@ -53,6 +72,8 @@ function setup(kit: Kit): Game {
   const chimeRing = ring(0xffc873);
   const flareRing = ring(0xdffcff);
   const threatRing = ring(0xff5468);
+  const lureRing = ring(0xffb347);
+  const closeRing = ring(0x4ff0c0);
   const flash = new THREE.PointLight(0xe8fbff, 0, 40, 1.3);
   scene.add(flash);
 
@@ -87,10 +108,52 @@ function setup(kit: Kit): Game {
   let eaten = 0;
   let warned = 0;
   let taught = 0;
+  let water = waterFor({});
+  let luring = 0;
+  let shoved = false;
+  let breathing = 0;
+  let drift = 0;
+  let punch = 0;
+  let slow = 0;
+  /** The most that have been penned at once, so nothing is paid for twice and progress never goes back. */
+  let best = 0;
+  let chain = 0;
+  let chainFor = 0;
+  let longest = 0;
+  let wavesIn = 0;
+  /** The tide has begun to turn: the nets have to hold. */
+  let turningTide = false;
+  let hold: number = RULES.hold;
+  let bittenAt = -99;
+  let stungAt = -99;
+  let beatAt = 0;
+  let gasped = false;
+  let quiet = 0;
+  /** Things worth saying once, said one at a time when nothing more urgent is up. */
+  const lessons: string[] = [];
+  const told = new Set<string>();
+  const floaters: Floater[] = [];
 
   const word = (input: InputState, keyboard: string, pad: string, touch: string): string => (input.device === 'touch' ? touch : input.device === 'gamepad' ? pad : keyboard);
-  /** 0 in slack water, rising to 1 over the last 40 seconds. */
-  const turn = (): number => Math.min(1, Math.max(0, 1 - tide / 40));
+  /** 0 in slack water, rising to 1 over the last 40 seconds, and 1 while the nets have to hold. */
+  const turn = (): number => (turningTide ? 1 : Math.min(0.85, Math.max(0, 1 - tide / 40)));
+
+  /** Something that matters now. */
+  const say = (text: string, seconds: number): void => { kit.hud.say(text, seconds); quiet = seconds; };
+  /** Something to learn, once a run, when there is a moment for it. */
+  const teach = (id: string, text: string): void => { if (!told.has(id)) { told.add(id); lessons.push(text); } };
+  const float = (x: number, y: number, z: number, text: string, color: string): void => {
+    if (floaters.length > 7) floaters.shift();
+    floaters.push({ x, y, z, text, color, age: 0 });
+  };
+  const pay = (points: number): number => { const n = Math.round(points * water.score); score += n; return n; };
+
+  const bring = (wave: number): void => {
+    if (wave >= HERD_WAVES.length || wavesIn > wave) return;
+    wavesIn = wave + 1;
+    for (const h of flock.bring(wave)) particles.burst(h.x, h.y, h.z, 14, 2.5, 1.4, 0.24, 1.6, 1.1, 0.5, 0.6);
+    if (wave > 0) sound.play('wave');
+  };
 
   const finish = (result: RunResult): void => {
     if (over) return;
@@ -99,40 +162,47 @@ function setup(kit: Kit): Game {
     kit.end({
       ...result,
       results: [
-        { label: 'Seahorses penned', value: `${penned} of ${NEEDED}` },
-        { label: 'Pens closed', value: `${closed} of ${pens.list.length}` },
+        { label: 'Seahorses penned', value: `${penned}/${NEEDED}` },
+        { label: 'Pens closed', value: `${closed}/${pens.list.length}` },
         { label: 'Saved from the moray', value: String(rescued) },
         { label: 'Lost to the moray', value: String(eaten) },
+        { label: 'Most at once', value: String(longest) },
         { label: 'Time in the water', value: clockText(Math.floor(time)) },
       ],
     });
   };
 
   const events: EelEvents = {
-    leaves() { sound.play('leaves'); if (taught < 3) { taught = 3; kit.hud.say('The moray is out. It goes for seahorses that stray far from you.', 5); } },
-    coils() { sound.play('coil'); },
+    leaves() { sound.play('leaves'); if (taught < 3) { taught = 3; say('The moray is out. It goes for seahorses that stray far from you.', 5); } else if (turningTide) say('The moray is out. It wants the nets.', 3); },
+    coils(atDiver, atPen) {
+      sound.play('coil');
+      if (atPen) teach('net', 'It coils in front of a net before it rams it. Flare it, or kick into it.');
+      else if (atDiver) teach('parry', 'It coils before it strikes. Kick into it then and it breaks off.');
+    },
     strikes() { sound.play('strike'); },
     catches(horse) {
       sound.play('catch');
       particles.burst(horse.x, horse.y, horse.z, 26, 4, 0.8, 0.3, 2, 0.6, 0.4);
-      kit.hud.say('The moray has one. Flare or kick into it before it gets home.', 4.5);
+      say('The moray has one. Flare or kick into it before it gets home.', 4.5);
     },
     drops(horse) {
       rescued += 1;
-      score += 75;
+      float(horse.x, horse.y + 1, horse.z, `Saved +${pay(75)}`, AMBER);
       sound.play('drop');
       particles.burst(horse.x, horse.y, horse.z, 40, 5, 1, 0.3, 2, 1.4, 0.5, 1);
-      kit.hud.say('It let go.', 2.5);
+      say('It let go.', 2.5);
     },
     eats() {
       eaten += 1;
       sound.play('eaten');
       const spare = RULES.herd - eaten - NEEDED;
-      kit.hud.say(spare > 0 ? `Lost one. You can spare ${spare} more.` : spare === 0 ? 'Lost one. You cannot spare another.' : 'Too few are left.', 4.5);
+      say(spare > 0 ? `Lost one. You can spare ${spare} more.` : spare === 0 ? 'Lost one. You cannot spare another.' : 'Too few are left.', 4.5);
     },
     bites(fromX, fromZ) {
       if (over || safe > 0) return false;
       health = Math.max(0, health - RULES.bite);
+      bittenAt = time;
+      float(player.x, player.y + 1.4, player.z, 'Bitten, air lost', ROSE);
       safe = 1.4;
       hurt = 1;
       const d = Math.hypot(player.x - fromX, player.z - fromZ) || 1;
@@ -143,36 +213,132 @@ function setup(kit: Kit): Game {
       particles.burst(player.x, player.y, player.z, 50, 5, 1.4, 0.3, 0.7, 1, 1.1, 3);
       return true;
     },
+    parried() {
+      const back = flares < RULES.flareCharges;
+      flares = Math.min(RULES.flareCharges, flares + 1);
+      sound.play('parry');
+      jar(0.35);
+      const n = pay(60);
+      float(eel.x, 3, eel.z, back ? `Strike broken +${n}, flare back` : `Strike broken +${n}`, GREEN);
+      particles.burst(eel.x, 1.6, eel.z, 46, 9, 0.7, 0.3, 0.9, 2, 1.7);
+    },
+    stung() {
+      sound.play('stun');
+      jar(0.3);
+      float(eel.x, 3, eel.z, `Moray stung +${pay(90)}`, GREEN);
+      particles.burst(eel.x, 1.6, eel.z, 70, 8, 1.1, 0.32, 1.1, 0.8, 2.2);
+      say('It struck a jellyfish and it is stunned.', 3);
+    },
+    rams(pen) {
+      const index = pens.list.indexOf(pen);
+      pen.wear += 1;
+      pen.jolt = 1;
+      shake = Math.max(shake, 0.3);
+      sound.play('ram');
+      particles.burst(eel.x, 1.5, eel.z, 40, 7, 0.9, 0.34, 1.6, 0.7, 0.6);
+      if (pen.wear >= water.rams) open(pen, index, 'rammed');
+      else say(`The ${PEN_NAMES[index]} net is holding. ${pen.wear + 1 === water.rams ? 'One more ram will' : 'Two more rams will'} open it.`, 3.5);
+    },
+  };
+
+  /** A blow that lands: the view jolts and the moment hangs. */
+  const jar = (amount: number): void => {
+    shake = Math.max(shake, amount);
+    if (!kit.reducedMotion) slow = 0.1;
+  };
+
+  /** A full pen comes open and the last two in get out. */
+  const open = (pen: Pen, index: number, how: string): void => {
+    pen.closed = false;
+    pen.wear = 0;
+    pen.jolt = 1;
+    const out = flock.escape(index, pen, 2);
+    pen.count -= out.length;
+    penned -= out.length;
+    closed -= 1;
+    for (const h of out) particles.burst(h.x, h.y, h.z, 20, 4, 0.9, 0.28, 2, 1, 0.5);
+    sound.play('burst');
+    say(`The ${PEN_NAMES[index]} pen is ${how} open and two are out. ${turningTide ? 'Herd them back in before the tide clock runs out.' : 'Herd them back in.'}`, 5);
+  };
+
+  const crabEvents: CrabEvents = {
+    sets(pen, name) { sound.play('crab'); say(`A crab is going for the ${name} net. Kick into it. Light does not scare it.`, 5); },
+    snips() {
+      const near = Math.max(0, 1 - Math.hypot(crab.x - player.x, crab.z - player.z) / 40);
+      if (near > 0.1) sound.play('snip');
+      const pen = pens.list[crab.target];
+      if (pen) pen.jolt = Math.max(pen.jolt, 0.4);
+      particles.burst(crab.x, 1.2, crab.z, 6, 3, 0.5, 0.2, 1.6, 1.3, 0.8);
+    },
+    cuts(pen) { open(pen, pens.list.indexOf(pen), 'cut'); },
+    tossed() {
+      sound.play('toss');
+      jar(0.22);
+      float(crab.x, 2.4, crab.z, `Crab off +${pay(50)}`, GREEN);
+      particles.burst(crab.x, 1.2, crab.z, 40, 6, 0.9, 0.34, 0.5, 0.42, 0.3);
+    },
   };
 
   const flockContext: FlockContext = {
-    diverX: 0, diverZ: 0, playing: false, threat: null, currentX: 0, currentZ: 0, pens: pens.list,
+    diverX: 0, diverZ: 0, playing: false, threat: null, currentX: 0, currentZ: 0, pens: pens.list, lure: false, jellies: jellies.list,
+    stings: (x, z) => jellies.touching(x, z) !== null,
+    stung(horse) {
+      sound.play('sting');
+      particles.burst(horse.x, horse.y, horse.z, 18, 4, 0.7, 0.24, 1, 0.7, 2.1);
+      teach('numb', 'A stung seahorse hangs numb. Brush against it to wake it before the moray comes.');
+    },
+    woke(horse) {
+      sound.play('wake');
+      float(horse.x, horse.y + 1, horse.z, 'Awake', AMBER);
+      particles.burst(horse.x, horse.y, horse.z, 22, 4, 0.9, 0.24, 2, 1.4, 0.6, 1);
+    },
     penned(horse, pen) {
       pen.count += 1;
       penned += 1;
-      score += 100;
-      tide += RULES.tidePerSeahorse;
+      chain = chainFor > 0 ? chain + 1 : 1;
+      chainFor = RULES.chainTime;
+      longest = Math.max(longest, chain);
+      if (penned > best) {
+        // Each one that comes in close behind another holds the tide longer.
+        best = penned;
+        const together = Math.min(RULES.chainMost, chain) - 1;
+        const held = water.tidePerSeahorse + together * 1.5;
+        if (!turningTide) tide += held;
+        const n = pay(100 + together * 30);
+        float(horse.x, horse.y + 1.4, horse.z, chain > 1 ? `${chain} together +${n}, tide +${Math.round(held)} s` : `+${n}, tide +${Math.round(held)} s`, chain > 1 ? GREEN : AMBER);
+      }
       sound.play('penned', penned - 1);
       particles.burst(horse.x, horse.y, horse.z, 24, 4, 0.9, 0.26, 2, 1.3, 0.5, 1);
       if (pen.count < RULES.penHolds) {
-        if (penned === 1) kit.hud.say('Penned. Each one safe holds the tide back a little longer.', 4.5);
+        if (penned === 1) teach('together', 'Penned. Each one holds the tide back, and longer when they come in together.');
         return;
       }
       pen.closed = true;
       closed += 1;
-      score += 250;
-      tide += RULES.tidePerPen;
-      health = Math.min(1, health + RULES.bite);
+      pen.wear = 0;
       sound.play('closed');
+      closeRing.age = 0;
+      closeRing.mesh.position.set(pen.x, seabed(pen.x, pen.z) + 0.6, pen.z);
       particles.burst(pen.x, 3, pen.z, 90, 8, 1.8, 0.3, 0.5, 2, 1.5, 1);
-      if (closed < pens.list.length) kit.hud.say(`That pen is full. ${pens.list.length - closed === 1 ? 'One' : 'Two'} to go, and the moray is getting bolder.`, 5);
+      if (pen.paid) { say('That net is drawn again.', 3); return; }
+      pen.paid = true;
+      if (!turningTide) tide += RULES.tidePerPen;
+      health = Math.min(1, health + RULES.bite);
+      float(pen.x, 4.6, pen.z, `Pen full +${pay(250)}, tide +${RULES.tidePerPen} s`, GREEN);
+      if (closed < pens.list.length) {
+        for (const p of pens.list) p.lit = true;
+        if (pens.list.filter((p) => p.paid).length === 1) { sound.play('lit'); say('That pen is full. The other two are lit, and more seahorses have come in to the east.', 6); }
+        else say('Two pens are full. One to go, and the moray is getting bolder.', 5);
+      }
     },
   };
-  const eelContext: EelContext = { diverX: 0, diverZ: 0, diverKicking: false, pace: 1, flock, pens: pens.list };
+  const eelContext: EelContext = { diverX: 0, diverZ: 0, diverKicking: false, pace: 1, flock, pens: pens.list, jellies, awake: false, ramming: false };
 
   const placeCamera = (dt: number, snap: boolean, menu: boolean): void => {
     // On a narrow view, stand further off so there is as much sea to either side.
-    const far = VIEW_DISTANCE * Math.min(1.5, Math.max(1, 1.15 / camera.aspect));
+    const far = VIEW_DISTANCE * Math.min(1.5, Math.max(1, 1.15 / camera.aspect)) * (1 + drift * 0.1);
+    const angleOfView = VIEW_ANGLE + (kit.reducedMotion ? 0 : punch * 6 - luring * 2.5);
+    if (Math.abs(camera.fov - angleOfView) > 0.01) { camera.fov = angleOfView; camera.updateProjectionMatrix(); }
     // Behind a menu the diver sits to the right of the panel.
     const aside = menu && camera.aspect > 1.2 ? -5.5 : 0;
     const lead = menu ? 0 : 0.22;
@@ -191,6 +357,8 @@ function setup(kit: Kit): Game {
       shake *= Math.max(0, 1 - dt * 7);
     }
     camera.lookAt(focus);
+    // The turning tide rocks the view.
+    if (drift > 0.02 && !kit.reducedMotion) camera.rotateZ(Math.sin(clock * 0.9) * 0.022 * drift);
     camera.updateMatrixWorld(true);
   };
 
@@ -204,6 +372,17 @@ function setup(kit: Kit): Game {
     if (Math.sin(clock * 1.7) > 0.55 && Math.random() < dt * 22) {
       particles.emit({ x: player.x + Math.sin(facing) * 1.3 + (Math.random() - 0.5) * 0.3, y: player.y + 0.3, z: player.z + Math.cos(facing) * 1.3 + (Math.random() - 0.5) * 0.3, vx: (Math.random() - 0.5) * 0.5, vy: 1.2, vz: (Math.random() - 0.5) * 0.5, life: 2.4, size: 0.16 + Math.random() * 0.12, r: 0.5, g: 0.85, b: 0.9, lift: 1.4, drag: 0.4 });
     }
+    // The turning tide carries everything small along with it.
+    if (Math.random() < dt * 90 * drift) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * 20;
+      particles.emit({ x: focus.x + Math.cos(a) * r - flockContext.currentX * 3, y: 0.5 + Math.random() * 5, z: focus.z + Math.sin(a) * r - flockContext.currentZ * 3, vx: flockContext.currentX * 6, vy: 0.2, vz: flockContext.currentZ * 6, life: 1.6, size: 0.12 + Math.random() * 0.16, r: 0.7, g: 0.85, b: 1.4 });
+    }
+    // Sparks from whatever is following, drawn to the lantern.
+    if (luring > 0.3) for (const h of flock.horses) if (h.state === 'free' && h.called > 0 && Math.random() < dt * 5) {
+      particles.emit({ x: h.x, y: h.y + 0.5, z: h.z, vx: (diver.lampAt.x - h.x) * 0.9, vy: 0.3, vz: (diver.lampAt.z - h.z) * 0.9, life: 0.9, size: 0.17, r: 2, g: 1.3, b: 0.5 });
+    }
+    if (eel.mood === 'stun' && Math.random() < dt * 30) particles.emit({ x: eel.x + (Math.random() - 0.5) * 1.6, y: 2 + Math.random(), z: eel.z + (Math.random() - 0.5) * 1.6, vx: 0, vy: 1, vz: 0, life: 0.5, size: 0.26, r: 1.2, g: 0.8, b: 2.4 });
     if (eel.hunting && Math.random() < dt * 14) particles.emit({ x: eel.x, y: seabed(eel.x, eel.z) + 0.4, z: eel.z, vx: (Math.random() - 0.5) * 1.4, vy: 0.5, vz: (Math.random() - 0.5) * 1.4, life: 1.6, size: 0.5, r: 0.16, g: 0.18, b: 0.12, drag: 0.8 });
   };
 
@@ -225,8 +404,22 @@ function setup(kit: Kit): Game {
     diver.group.position.copy(player);
     diver.group.rotation.y = facing;
     diver.group.visible = !(safe > 0 && !over && !kit.reducedMotion && Math.floor(clock * 12) % 2 === 0);
-    diver.update(dt, { time: clock, speed, kicking: kick > 0, ringing, turning });
-    diver.lantern.intensity = 46 + ringing * 60;
+    diver.update(dt, { time: clock, speed, kicking: kick > 0, ringing: Math.max(ringing, luring * 0.4), turning });
+    diver.lantern.intensity = 46 + ringing * 60 + luring * 110;
+    diver.lantern.distance = 17 + luring * 8;
+    punch = Math.max(0, punch - dt * 3.2);
+    drift += ((turningTide || turn() > 0.6 ? 1 : 0) - drift) * Math.min(1, dt * 0.8);
+    lureRing.mesh.visible = luring > 0.05;
+    if (lureRing.mesh.visible) {
+      lureRing.mesh.position.set(player.x, seabed(player.x, player.z) + 0.6, player.z);
+      lureRing.mesh.scale.setScalar(RULES.lureReach * luring * (kit.reducedMotion ? 1 : 1 + Math.sin(clock * 7) * 0.012));
+      lureRing.material.opacity = luring * 0.6;
+    }
+    growRing(closeRing, dt, PEN_RADIUS * 3, 1.4);
+    jellies.draw(clock, kit.reducedMotion);
+    crab.draw(dt, clock);
+    vents.update(dt, clock, focus, particles);
+    for (let i = floaters.length - 1; i >= 0; i -= 1) { floaters[i].age += dt; if (floaters[i].age > FLOAT_TIME) floaters.splice(i, 1); }
     flash.intensity = Math.max(0, flash.intensity - flash.intensity * dt * 5);
     growRing(chimeRing, dt, RULES.chimeReach, 1);
     growRing(flareRing, dt, RULES.flareReach, 0.55);
@@ -244,7 +437,7 @@ function setup(kit: Kit): Game {
     particles.update(dt, buffer.y, camera.fov);
     lens.time.value = clock;
     lens.tide.value = turn();
-    const low = Math.max(0, 0.5 - health) * 1.1;
+    const low = Math.max(0, 0.4 - health) * 1.4;
     lens.hurt.value = Math.min(0.85, low + (kit.reducedMotion ? hurt * 0.3 : hurt * 0.8));
   };
 
@@ -255,7 +448,7 @@ function setup(kit: Kit): Game {
     const wantZ = -Math.cos(yaw) * input.move.y - Math.sin(yaw) * input.move.x;
     const want = Math.hypot(wantX, wantZ);
     const weed = kelpAt(player.x, player.z);
-    const top = RULES.swim * (1 - weed * 0.32);
+    const top = RULES.swim * (1 - weed * 0.32) * (1 - luring * (1 - RULES.lureSwim));
 
     const rested = kickRest <= 0;
     kickRest = Math.max(0, kickRest - dt);
@@ -263,22 +456,29 @@ function setup(kit: Kit): Game {
     if (input.pressed('dash')) {
       if (kickRest <= 0) {
         kick = RULES.kickTime;
+        shoved = false;
         kickRest = RULES.kickRest;
         if (want > 0.2) kickWay.set(wantX / want, 0, wantZ / want); else kickWay.set(Math.sin(facing), 0, Math.cos(facing));
         sound.play('kick');
+        punch = 1;
+        health -= RULES.kickAir;
         particles.burst(player.x - kickWay.x, player.y, player.z - kickWay.z, 22, 3, 1, 0.24, 0.5, 0.9, 1, 2);
       } else sound.play('still');
     }
     if (kick > 0) {
       kick -= dt;
       velocity.copy(kickWay).multiplyScalar(RULES.kick);
+      if (Math.random() < 0.7) particles.emit({ x: player.x - kickWay.x * 1.6, y: player.y, z: player.z - kickWay.z * 1.6, vx: -kickWay.x * 3, vy: 0.8, vz: -kickWay.z * 3, life: 0.8, size: 0.3, r: 0.6, g: 1.1, b: 1.2, drag: 1 });
+      if (jellies.shove(player.x, player.z, kickWay.x, kickWay.z) > 0 && !shoved) { shoved = true; sound.play('shove'); }
+      crab.toss(player.x, player.z, crabEvents);
     } else {
       const ease = 1 - Math.exp(-dt * (want > 0.05 ? 7 : 3.2));
       velocity.x += (wantX * top - velocity.x) * ease;
       velocity.z += (wantZ * top - velocity.z) * ease;
     }
-    player.x += velocity.x * dt;
-    player.z += velocity.z * dt;
+    // The turning tide drags at the diver as well.
+    player.x += (velocity.x + flockContext.currentX * drift * 0.8) * dt;
+    player.z += (velocity.z + flockContext.currentZ * drift * 0.8) * dt;
     for (const b of BOULDERS) {
       const dx = player.x - b.x;
       const dz = player.z - b.z;
@@ -307,10 +507,8 @@ function setup(kit: Kit): Game {
         const heard = flock.call(player.x, player.z);
         eel.hear(player.x, player.z);
         particles.burst(diver.lampAt.x, diver.lampAt.y, diver.lampAt.z, 30, 5, 1, 0.22, 2, 1.4, 0.5);
-        if (taught < 2) {
-          taught = 2;
-          kit.hud.say(heard > 0 ? 'They follow the chime for a few breaths. Lead them to an amber pen. The moray hears it too.' : 'Nothing close enough to hear it. Get nearer to a glow first.', 6);
-        }
+        if (heard > 0 && taught < 2) { taught = 2; teach('chime', 'They follow the chime for a few breaths, four at a time. The moray hears it too.'); }
+        if (heard === 0) float(player.x, player.y + 1.4, player.z, 'Too far to hear', BLUE);
       } else sound.play('still');
     }
     if (input.pressed('secondary')) {
@@ -323,40 +521,140 @@ function setup(kit: Kit): Game {
         sound.play('flare');
         particles.burst(player.x, player.y, player.z, 70, 13, 0.8, 0.26, 1.4, 2, 2.1);
         flock.scatter(player.x, player.z, 6, 1.1);
-        if (eel.dazzle(player.x, player.z, RULES.flareReach, events)) { score += 25; sound.play('driven'); }
+        if (jellies.light(player.x, player.z, RULES.flareReach) > 0) teach('lit', 'A flare lights jellyfish up. For a few seconds they sting further: you, the herd, and the moray.');
+        if (eel.dazzle(player.x, player.z, RULES.flareReach, events)) { float(eel.x, 3, eel.z, `Driven off +${pay(25)}`, GREEN); sound.play('driven'); }
       } else sound.play('still');
     }
   };
 
+  /** The tank: it runs down, faster with the lantern up, and fills at a vent. */
+  const air = (dt: number): void => {
+    const got = vents.breathe(dt, player.x, player.z, 1 - health);
+    breathing += ((got > 0 ? 1 : 0) - breathing) * Math.min(1, dt * 8);
+    if (got > 0) {
+      health = Math.min(1, health + got);
+      if (Math.random() < dt * 30) particles.emit({ x: player.x + (Math.random() - 0.5) * 1.4, y: player.y - 0.4, z: player.z + (Math.random() - 0.5) * 1.4, vx: 0, vy: 2, vz: 0, life: 0.9, size: 0.24, r: 0.5, g: 1.2, b: 1.4 });
+      teach('vent', 'A vent runs dry for a while once you have used it. Seahorses in its bubbles are hidden from the moray.');
+    } else health -= (dt / water.tank) * (1 + luring * (RULES.lureAir - 1));
+
+    if (safe <= 0 && kick <= 0) {
+      const jelly = jellies.touching(player.x, player.z);
+      if (jelly) {
+        const dx = player.x - jelly.x;
+        const dz = player.z - jelly.z;
+        const d = Math.hypot(dx, dz) || 1;
+        health -= RULES.sting;
+        stungAt = time;
+        safe = 1.6;
+        hurt = 0.7;
+        shake = Math.max(shake, 0.3);
+        velocity.set((dx / d) * 11, 0, (dz / d) * 11);
+        sound.play('sting');
+        float(player.x, player.y + 1.4, player.z, 'Stung, air lost', ROSE);
+        particles.burst(player.x, player.y, player.z, 40, 6, 0.9, 0.28, 1.1, 0.7, 2.2);
+        teach('shove', 'Kick beside a jellyfish and the wake shoves it away.');
+      }
+    }
+    health = Math.max(0, health);
+    if (health < 0.62) teach('air', 'Your air is running down. Breathe in the bubbles of a vent, marked in blue.');
+    if (health > 0.4) gasped = false;
+    if (health < 0.25) {
+      if (!gasped) { gasped = true; say('Almost out of air. Get to a vent.', 4); }
+      if (time > beatAt) { beatAt = time + 0.5 + health * 2.4; sound.play('low'); }
+    }
+  };
+
+  /** Moves the run on: waves, hazards and the turn of the tide. */
+  const direct = (dt: number, input: InputState): void => {
+    chainFor = Math.max(0, chainFor - dt);
+    if (chainFor <= 0) chain = 0;
+    const filled = pens.list.filter((p) => p.paid).length;
+    const loose = flock.count('free') + (eel.held ? 1 : 0);
+    if (filled >= 1 && wavesIn === 1) bring(1);
+    else if (wavesIn === 2 && (best >= 14 || loose <= 2)) {
+      bring(2);
+      say('The last seahorses have come in to the north, close to the moray\'s den.', 5);
+    }
+    if (filled >= 1) {
+      jellies.bring(best >= 16 ? water.jellies[1] : water.jellies[0], player.x, player.z);
+      teach('jelly', 'Jellyfish drift with the tide and sting. Lead the herd round them, or shove them off with a kick.');
+    }
+    // Never leave the player with an unlit pen and nothing to herd.
+    if (wavesIn === 1 && loose === 0) { for (const p of pens.list) p.lit = true; bring(1); }
+
+    if (!turningTide && closed === pens.list.length) {
+      turningTide = true;
+      hold = RULES.hold;
+      tide = Math.min(tide, water.grace);
+      warned = 0;
+      flares = RULES.flareCharges;
+      sound.play('surge');
+      shake = 0.5;
+      say('The tide is turning. Keep all three nets shut until it is over.', 6);
+    }
+    if (turningTide && closed === pens.list.length) hold -= dt;
+
+    // The opening, a thing at a time: drive one in, then the chime, then the lantern.
+    if (taught === 0 && time > 0.4) { taught = 1; say('Swim up behind a seahorse and it backs away. Drive it into the lit pen, to the west.', 7); }
+    if (taught < 2 && time > 13) teach('call', `${word(input, 'Click or press F', 'Pull the right trigger', 'Tap Chime')} to ring the chime. The nearest four follow it.`);
+    if (best >= 3 || time > 45) teach('lure', `${word(input, 'Hold E', 'Hold X', 'Hold Lantern')} and everything near follows for as long as you hold it. It burns air and draws the moray.`);
+    quiet -= dt;
+    const lesson = lessons[0];
+    if (quiet <= 0 && lesson) { lessons.shift(); say(lesson, 5.5); }
+  };
+
+  const eelText = (): string => {
+    const metres = Math.round(Math.hypot(eel.x - player.x, eel.z - player.z));
+    if (eel.mood === 'stun') return 'Moray stunned';
+    if (eel.pen >= 0) return eel.mood === 'coil' ? `Moray about to ram the ${PEN_NAMES[eel.pen]} net` : `Moray after the ${PEN_NAMES[eel.pen]} net, ${metres} m`;
+    if (eel.mood === 'carry') return `Moray has one, ${Math.max(0, Math.round(eel.homeward))} m from home`;
+    return eel.mood === 'coil' ? 'Moray about to strike' : `Moray ${metres} m`;
+  };
+
   const readouts = (input: InputState): void => {
     const hud = kit.hud;
-    hud.objective(`Pen the seahorses: ${penned} of ${NEEDED}`);
+    const shut = closed === pens.list.length;
+    const first = pens.list[FIRST_PEN];
+    hud.objective(turningTide ? (shut ? 'Keep the nets shut' : 'Herd them back in') : first.paid || pens.list.every((p) => p.lit) ? `Pen seahorses: ${penned}/${NEEDED}` : `Fill west pen: ${first.count}/${RULES.penHolds}`);
     hud.meter('air', 'Air', health);
     hud.meter('chime', 'Chime', chime);
     hud.meter('flare', 'Flares', flares / RULES.flareCharges);
-    hud.counter('tide', 'Tide turns', clockText(tide));
+    hud.counter('tide', 'Tide turns', turningTide && shut ? null : clockText(tide));
+    hud.counter('hold', 'Hold for', turningTide ? clockText(hold) : null);
     hud.counter('spare', 'Can lose', String(Math.max(0, RULES.herd - eaten - NEEDED)));
     hud.counter('score', 'Score', String(score));
-    if (taught === 0 && time > 0.4) {
-      taught = 1;
-      hud.say(`Seahorses back away as you swim at them. ${word(input, 'Click or press F', 'Pull the right trigger', 'Tap Chime')} to make them follow you.`, 7);
-    }
     const markers: Marker[] = [];
     if (eel.hunting) {
-      const metres = Math.round(Math.hypot(eel.x - player.x, eel.z - player.z));
-      markers.push({ x: eel.x, y: 3.4, z: eel.z, kind: 'moray', text: eel.mood === 'carry' ? `Moray has one, ${Math.max(0, Math.round(eel.homeward))} m from home` : eel.mood === 'coil' ? 'Moray about to strike' : `Moray ${metres} m` });
+      markers.push({ x: eel.x, y: 3.4, z: eel.z, kind: 'moray', text: eelText() });
     }
-    for (const pen of pens.list) if (!pen.closed) markers.push({ x: pen.x, y: 5.4, z: pen.z, kind: 'pen', text: `Pen ${pen.count}/${RULES.penHolds}, ${Math.round(Math.hypot(pen.x - player.x, pen.z - player.z))} m` });
+    if (crab.active) {
+      const metres = Math.round(Math.hypot(crab.x - player.x, crab.z - player.z));
+      markers.push({ x: crab.x, y: 2.6, z: crab.z, kind: 'crab', text: crab.mood === 'snip' ? `Crab cutting the net ${Math.round(crab.cut * 100)}%, ${metres} m` : `Crab ${metres} m` });
+    }
+    for (const pen of pens.list) {
+      if (!pen.lit) continue;
+      const metres = Math.round(Math.hypot(pen.x - player.x, pen.z - player.z));
+      if (!pen.closed) markers.push({ x: pen.x, y: 5.4, z: pen.z, kind: 'pen', text: `Pen ${pen.count}/${RULES.penHolds}, ${metres} m` });
+      else if (turningTide) markers.push({ x: pen.x, y: 5.4, z: pen.z, kind: 'shut', text: pen.wear > 0 ? `Net torn, ${metres} m` : `Net shut, ${metres} m` });
+    }
+    if (health < 0.62) {
+      // The nearest vent that is blowing.
+      const near = vents.list.filter((v) => v.rest <= 0 && v.left > 0.2).map((v) => ({ v, d: Math.hypot(v.x - player.x, v.z - player.z) })).sort((a, b) => a.d - b.d)[0];
+      if (near && near.d > RULES.ventReach) markers.push({ x: near.v.x, y: 1.6, z: near.v.z, kind: 'vent', text: `Air ${Math.round(near.d)} m` });
+    }
     const loose = flock.horses.filter((h) => h.state === 'free').map((h) => ({ h, d: Math.hypot(h.x - player.x, h.z - player.z) })).sort((a, b) => a.d - b.d);
     for (const { h } of loose.slice(0, 8)) markers.push({ x: h.x, y: h.y, z: h.z, kind: 'seahorse', text: '' });
-    drawOverlay(hud.canvas, hud.layout(), camera, markers);
+    drawOverlay(hud.canvas, hud.layout(), camera, markers, floaters, kit.reducedMotion);
   };
+
+  const homeAndDry = (horses: Horse[]): void => { for (const h of horses) if (h.state === 'penned') particles.burst(h.x, h.y, h.z, 16, 5, 1.8, 0.28, 1.4, 1.9, 1, 1.4); };
 
   const game: Game = {
     scene,
     camera,
     render: (renderer) => lens.render(renderer),
-    start() {
+    start(options) {
+      water = waterFor(options);
       player.set(START.x, seabed(START.x, START.z) + 2.7, START.z);
       velocity.set(0, 0, 0);
       facing = Math.PI;
@@ -365,56 +663,79 @@ function setup(kit: Kit): Game {
       time = 0; tide = RULES.tideStart; score = 0; health = 1; safe = 0; hurt = 0; shake = 0;
       kick = 0; kickRest = 0; chime = 1; flares = RULES.flareCharges; ringing = 0;
       penned = 0; closed = 0; rescued = 0; eaten = 0; warned = 0; taught = 0;
+      luring = 0; breathing = 0; drift = 0; punch = 0; slow = 0; best = 0; chain = 0; chainFor = 0; longest = 0; wavesIn = 0;
+      turningTide = false; hold = RULES.hold; bittenAt = -99; stungAt = -99; beatAt = 0; gasped = false; quiet = 0;
+      lessons.length = 0; floaters.length = 0; told.clear();
       over = false;
-      chimeRing.age = 1; flareRing.age = 1; chimeRing.mesh.visible = false; flareRing.mesh.visible = false;
+      chimeRing.age = 1; flareRing.age = 1; closeRing.age = 1; chimeRing.mesh.visible = false; flareRing.mesh.visible = false; closeRing.mesh.visible = false;
       flash.intensity = 0;
       flock.reset();
       pens.reset();
       eel.reset();
+      jellies.reset();
+      crab.reset();
+      vents.reset();
       particles.clear();
+      bring(0);
       placeCamera(0, true, false);
     },
-    update(dt, input) {
+    update(step, input) {
+      // A blow that lands holds the moment for a tenth of a second.
+      const dt = slow > 0 ? step * 0.25 : step;
+      slow = Math.max(0, slow - step);
       time += dt;
-      tide -= dt;
+      // Once the tide is turning, its clock runs only while a net is open.
+      const waiting = turningTide && closed === pens.list.length;
+      if (!waiting) tide -= dt;
       safe = Math.max(0, safe - dt);
+      const lifted = input.held('use') && kick <= 0;
+      luring += ((lifted ? 1 : 0) - luring) * Math.min(1, dt * 7);
       const speed = swim(dt, input);
       tools(dt, input);
+      air(dt);
 
       // The tide pulls harder, and swings round, as it gets ready to turn.
-      const pull = 0.2 + turn() * 1.5;
+      const pull = 0.2 + turn() * 1.3 + (turningTide ? Math.max(0, Math.sin(time * 0.9)) * 0.8 : 0);
       flockContext.currentX = Math.cos(time * 0.05 + 0.6) * pull;
       flockContext.currentZ = Math.sin(time * 0.05 + 0.6) * pull;
       flockContext.diverX = player.x;
       flockContext.diverZ = player.z;
       flockContext.playing = true;
+      flockContext.lure = lifted;
+      jellies.update(dt, clock, flockContext.currentX, flockContext.currentZ);
       flockContext.threat = eel.threatening ? eel : null;
       flock.update(dt, clock, flockContext);
       eelContext.diverX = player.x;
       eelContext.diverZ = player.z;
       eelContext.diverKicking = kick > 0;
-      eelContext.pace = 1 + closed * 0.16;
+      if (lifted) eel.hear(player.x, player.z);
+      eelContext.pace = water.moray * (1 + (Math.min(best, NEEDED) / NEEDED) * 0.45);
+      eelContext.awake = best >= 4 || time > 40;
+      eelContext.ramming = turningTide;
       eel.update(dt, eelContext, events);
+      crab.update(dt, pens.list, best >= 12, water.snip, turningTide ? water.crabRest * 0.8 : water.crabRest, crabEvents);
+      direct(dt, input);
 
       placeCamera(dt, false, false);
       animate(dt, speed);
       const danger = eel.hunting ? Math.max(0, 1 - Math.hypot(eel.x - player.x, eel.z - player.z) / 26) : 0;
-      sound.update(dt, { warmth: penned / NEEDED, speed, danger, tide: turn(), playing: true });
-      for (const mark of [30, 10]) {
+      sound.update(dt, { warmth: penned / NEEDED, speed, danger, tide: turn(), drive: turningTide ? 1 : Math.min(0.75, best * 0.03 + turn() * 0.35), lure: luring, vent: breathing, playing: true });
+      if (!waiting) for (const mark of [30, 10]) {
         if (tide < mark && (warned === 0 || warned > mark)) {
           warned = mark;
           sound.play('tide');
-          kit.hud.say(mark === 30 ? 'The tide is about to turn. Pen a seahorse to hold it.' : 'Ten seconds.', 4);
+          say(mark === 30 ? (turningTide ? 'Thirty seconds to shut that net.' : 'The tide is about to turn. Pen a seahorse to hold it.') : 'Ten seconds.', 4);
         }
       }
       if (tide > 34) warned = 0;
       readouts(input);
 
-      if (closed === pens.list.length) {
-        score += Math.round(tide) * 5 + Math.round(health * 200) + (RULES.herd - NEEDED - eaten) * 150;
-        finish({ won: true, title: 'Safe before the tide', reason: 'All three pens are full, and the seahorses will ride out the turn of the tide inside them.' });
+      if (turningTide && hold <= 0) {
+        pay(Math.round(tide) * 5 + Math.round(health * 200) + (RULES.herd - NEEDED - eaten) * 150);
+        homeAndDry(flock.horses);
+        finish({ won: true, title: 'Safe through the tide', reason: 'The tide has turned, the nets held, and all three pens are full of light.' });
       } else if (health <= 0) {
-        finish({ won: false, title: 'Out of air', reason: 'The moray bit you once too often and you had to surface without your herd.' });
+        finish({ won: false, title: 'Out of air', reason: time - bittenAt < 4 ? 'The moray bit you once too often and you had to surface without your herd.' : time - stungAt < 4 ? 'A jellyfish sting took the last of your air and you had to surface without your herd.' : 'Your tank ran dry and you had to surface without your herd. The vents would have filled it.' });
       } else if (RULES.herd - eaten < NEEDED) {
         finish({ won: false, title: 'The herd is gone', reason: `The moray took ${eaten} seahorses, and too few are left to fill the pens.` });
       } else if (tide <= 0) {
@@ -426,23 +747,28 @@ function setup(kit: Kit): Game {
       yaw += dt * (kit.reducedMotion ? 0.015 : 0.05);
       velocity.multiplyScalar(Math.max(0, 1 - dt * 3));
       kick = 0;
+      luring *= Math.max(0, 1 - dt * 5);
+      breathing = 0;
       turning = 0;
       safe = 0;
       flockContext.playing = false;
       flockContext.threat = null;
       flockContext.currentX = 0;
       flockContext.currentZ = 0;
+      flockContext.lure = false;
+      jellies.update(dt, clock, 0.2, 0.1);
       flock.update(dt, clock, flockContext);
       eel.idle(dt, pens.list);
+      crab.hide();
       placeCamera(dt, false, true);
       animate(dt, 0);
-      sound.update(dt, { warmth: penned / NEEDED, speed: 0, danger: 0, tide: over ? turn() : 0, playing: false });
+      sound.update(dt, { warmth: penned / NEEDED, speed: 0, danger: 0, tide: over ? turn() : 0, drive: 0, lure: 0, vent: 0, playing: false });
       clearOverlay(kit.hud.canvas);
     },
     snapshot() {
       return {
         score,
-        progress: Math.min(1, penned / NEEDED),
+        progress: Math.min(1, (best / NEEDED) * 0.85 + (turningTide ? (1 - Math.max(0, hold) / RULES.hold) * 0.15 : 0)),
         health,
         stats: {
           swimSpeed: RULES.swim,
@@ -451,13 +777,23 @@ function setup(kit: Kit): Game {
           chimeHolds: RULES.chimeHolds,
           flareRange: RULES.flareReach,
           flares: Math.floor(flares),
-          bitesToDrown: Math.round(1 / RULES.bite),
+          bitesToDrown: Math.ceil(1 / RULES.bite),
+          lanternRange: RULES.lureReach,
+          tankSeconds: water.tank,
+          tidePerSeahorse: water.tidePerSeahorse,
+          jellyfish: jellies.count,
+          ramsToOpen: water.rams,
+          holdSeconds: Math.max(0, Math.round(hold)),
           herdLeft: RULES.herd - eaten,
           tideSeconds: Math.max(0, Math.round(tide)),
         },
       };
     },
   };
+  // Something to look at behind the title.
+  pens.reset();
+  for (let wave = 0; wave < HERD_WAVES.length; wave += 1) flock.bring(wave);
+  jellies.bring(3, START.x, START.z);
   yaw = 0.6;
   player.y = seabed(player.x, player.z) + 2.7;
   placeCamera(0, true, true);
@@ -467,8 +803,9 @@ function setup(kit: Kit): Game {
 export const gameDefinition: GameDefinition = {
   title: 'Kelp Shepherd',
   tagline: 'Herd the glow. Beat the tide.',
-  briefing: 'Glowing seahorses are loose in the kelp and the tide is about to turn. Lead or drive six into each of the three pens. A moray eel hunts the strays, so do not leave them alone for long.',
+  briefing: 'Glowing seahorses are loose in the kelp and the tide is about to turn. Herd eight into each of the three pens, breathe at the vents, and hold the nets shut when it does. A moray eel hunts the strays.',
   theme: { accent: '#ffc05c', ink: '#eaf6f0', surface: '#04181f' },
-  actions: { primary: 'Chime', secondary: 'Flare', dash: 'Kick' },
+  actions: { primary: 'Chime', secondary: 'Flare', dash: 'Kick', use: 'Lantern' },
+  options: [WATER_OPTION],
   setup,
 };

@@ -1,9 +1,10 @@
 // The three pens: a ring of driftwood posts hung with net, a mouth that faces
 // the middle of the cove, and a lantern on each side of it. A full pen draws
-// its net across the mouth and its lanterns turn from amber to sea green.
+// its net across the mouth and its lanterns turn from amber to sea green. A pen
+// whose turn has not come is shut and dark. A net can be cut or rammed open.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
-import { PEN_MOUTH, PEN_RADIUS, PEN_SPOTS, RULES, seabed } from './layout';
+import { FIRST_PEN, PEN_MOUTH, PEN_RADIUS, PEN_SPOTS, RULES, seabed } from './layout';
 import { sea, type SeaUniforms } from './shading';
 import { glowTexture, makeRng, netTexture, woodTextures } from './textures';
 
@@ -14,6 +15,14 @@ export interface Pen {
   mouth: number;
   count: number;
   closed: boolean;
+  /** False until its turn: dark, shut, and it takes nothing in. */
+  lit: boolean;
+  /** Rams the net has taken since it was last drawn. */
+  wear: number;
+  /** 1 as something strikes or cuts the net, dying away. */
+  jolt: number;
+  /** True once closing it has been paid for. */
+  paid: boolean;
 }
 
 export interface Pens {
@@ -25,6 +34,8 @@ export interface Pens {
 const POSTS = 15;
 const OPEN = new THREE.Color(0xffb14a);
 const SHUT = new THREE.Color(0x4ff0c0);
+const DARK = new THREE.Color(0x2a6a7a);
+const TORN = new THREE.Color(0xff5468);
 
 export function buildPens(kit: Kit, scene: THREE.Scene, uniforms: SeaUniforms): Pens {
   const rand = makeRng(77);
@@ -35,7 +46,7 @@ export function buildPens(kit: Kit, scene: THREE.Scene, uniforms: SeaUniforms): 
   const netMaterial = new THREE.MeshStandardMaterial({ map: net, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.9 });
   const glow = glowTexture(kit);
   const list: Pen[] = [];
-  const parts: Array<{ lamp: THREE.MeshStandardMaterial; halo: THREE.MeshBasicMaterial; light: THREE.PointLight; gate: THREE.Mesh; glow: number; flash: number }> = [];
+  const parts: Array<{ lamp: THREE.MeshStandardMaterial; halo: THREE.MeshBasicMaterial; light: THREE.PointLight; gate: THREE.Mesh; group: THREE.Group; glow: number; lit: number; flash: number }> = [];
   const post = new THREE.CylinderGeometry(0.13, 0.19, 2.6, 8);
   const stout = new THREE.CylinderGeometry(0.18, 0.26, 3.9, 10);
   const bulb = new THREE.SphereGeometry(0.36, 16, 12);
@@ -125,31 +136,36 @@ export function buildPens(kit: Kit, scene: THREE.Scene, uniforms: SeaUniforms): 
     group.add(light);
     const gate = solid(arc(mouth - PEN_MOUTH, mouth + PEN_MOUTH, PEN_RADIUS, 0, 2.4, 0.15, 9), netMaterial);
     gate.scale.y = 0.02;
-    list.push({ x: spot.x, z: spot.z, mouth, count: 0, closed: false });
-    parts.push({ lamp, halo, light, gate, glow: 0, flash: 0 });
+    list.push({ x: spot.x, z: spot.z, mouth, count: 0, closed: false, lit: false, wear: 0, jolt: 0, paid: false });
+    parts.push({ lamp, halo, light, gate, group, glow: 0, lit: 0, flash: 0 });
   }
 
   const color = new THREE.Color();
   return {
     list,
-    reset() { for (const p of list) { p.count = 0; p.closed = false; } },
+    reset() { list.forEach((p, i) => { p.count = 0; p.closed = false; p.wear = 0; p.jolt = 0; p.paid = false; p.lit = i === FIRST_PEN; }); },
     update(dt, time) {
       list.forEach((pen, i) => {
         const p = parts[i];
         const want = pen.closed ? 1 : 0;
         if (want === 1 && p.glow < 0.01) p.flash = 1;
         p.glow += (want - p.glow) * Math.min(1, dt * 3.5);
+        if (pen.lit && p.lit < 0.01) p.flash = 1;
+        p.lit += ((pen.lit ? 1 : 0) - p.lit) * Math.min(1, dt * 3);
         p.flash = Math.max(0, p.flash - dt * 0.8);
-        color.copy(OPEN).lerp(SHUT, p.glow);
+        pen.jolt = Math.max(0, pen.jolt - dt * 1.6);
+        color.copy(DARK).lerp(OPEN, p.lit).lerp(SHUT, p.glow).lerp(TORN, Math.min(0.85, pen.jolt + (pen.closed ? pen.wear * 0.3 : 0)));
+        const sway = kit.reducedMotion ? 0 : pen.jolt * 0.07;
+        p.group.rotation.set(Math.sin(time * 31) * sway, 0, Math.cos(time * 27) * sway);
         const breath = 1 + Math.sin(time * 1.7 + i * 2) * 0.12;
-        const fill = 0.6 + (pen.count / RULES.penHolds) * 0.7;
+        const fill = (0.6 + (pen.count / RULES.penHolds) * 0.7) * (0.22 + p.lit * 0.78);
         p.lamp.emissive.copy(color);
         p.lamp.emissiveIntensity = 2.1 * breath + p.flash * 2;
         p.halo.color.copy(color);
         p.halo.opacity = (0.22 + p.flash * 0.3) * fill * breath;
         p.light.color.copy(color);
         p.light.intensity = 52 * fill * breath + p.flash * 160;
-        p.gate.scale.y = 0.02 + p.glow * 0.98;
+        p.gate.scale.y = 0.02 + Math.max(p.glow, 1 - p.lit) * 0.98;
       });
     },
   };
@@ -162,7 +178,7 @@ export function netPush(pen: Pen, x: number, z: number, mayEnter: boolean): { x:
   const d = Math.hypot(dx, dz);
   const wall = PEN_RADIUS + 0.7;
   if (d > wall || d < 0.001) return null;
-  if (mayEnter && !pen.closed && d > PEN_RADIUS - 1.2) {
+  if (mayEnter && pen.lit && !pen.closed && d > PEN_RADIUS - 1.2) {
     let off = (Math.atan2(dx, dz) - pen.mouth) % (Math.PI * 2);
     if (off > Math.PI) off -= Math.PI * 2;
     if (off < -Math.PI) off += Math.PI * 2;

@@ -169,6 +169,22 @@ export function kelpTextures(kit: Kit): Relief {
   return { map: finish(map, true, true), bump: finish(bump, true, false) };
 }
 
+/** A jellyfish's bell, laid out round (x) and from crown to rim (y): ribs, a clover of veins and a bright hem. */
+export function bellTextures(kit: Kit): Relief {
+  const size = 256;
+  const noise = fbmField(size, 8, 4, 45);
+  const rib = (x: number): number => Math.pow(Math.abs(Math.cos((x / size) * Math.PI * 16)), 7);
+  const shade = (i: number, x: number, y: number): number => {
+    const down = y / size;
+    const clover = Math.max(0, 1 - Math.abs(down - 0.2 - 0.07 * Math.sin((x / size) * Math.PI * 8)) * 16);
+    const hem = Math.max(0, 1 - Math.abs(down - 0.72) * 14);
+    return 0.16 + rib(x) * 0.3 * Math.min(1, down * 3) + clover * 0.65 + hem * 0.5 + (noise[i] - 0.5) * 0.3;
+  };
+  const map = paint(kit, size, (i, x, y) => { const v = shade(i, x, size - 1 - y); return [v * 1.05, v * 0.9, v * 1.15]; });
+  const bump = paint(kit, size, (i, x) => { const v = 0.3 + rib(x) * 0.5 + noise[i] * 0.2; return [v, v, v]; });
+  return { map: finish(map, true, true), bump: finish(bump, true, false) };
+}
+
 /** Bony rings, for the seahorses. */
 export function ringTextures(kit: Kit): Relief {
   const size = 128;

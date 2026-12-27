@@ -11,18 +11,21 @@
 // The place and its numbers are in layout.ts, the cove in world.ts, the pens in
 // pens.ts, the seahorses in flock.ts, the moray in eel.ts, the jellyfish in
 // jelly.ts, the crab in crab.ts, the air vents in vents.ts, the diver in
-// diver.ts, sound in audio.ts, the picture in lens.ts and what is drawn over it
-// in overlay.ts.
+// diver.ts, the fish and the manta in life.ts, what grows on the bottom in
+// reef.ts, rings and ground shadows in effects.ts, sound in audio.ts, the
+// picture in lens.ts and what is drawn over it in overlay.ts.
 import * as THREE from 'three';
 import type { Game, GameDefinition, InputState, Kit, RunResult } from '../platform/kit/types';
-import { createSound } from './audio';
+import { createSound, type SoundName } from './audio';
 import { Crab, type CrabEvents } from './crab';
 import { buildDiver } from './diver';
+import { makeRing, Patches, type Ring } from './effects';
 import { Eel, type EelContext, type EelEvents } from './eel';
 import { Flock, type FlockContext, type Horse } from './flock';
 import { Jellies } from './jelly';
 import { BOULDERS, FIRST_PEN, HERD_WAVES, kelpAt, NEEDED, PEN_NAMES, PEN_RADIUS, REACH, RULES, seabed, START, turnTo, WATER_OPTION, waterFor } from './layout';
 import { createLens } from './lens';
+import { Life } from './life';
 import { clearOverlay, drawOverlay, FLOAT_TIME, type Floater, type Marker } from './overlay';
 import { Particles } from './particles';
 import { buildPens, type Pen } from './pens';
@@ -60,20 +63,16 @@ function setup(kit: Kit): Game {
   const sound = createSound(kit);
   const lens = createLens(kit, scene, camera);
 
+  const life = new Life(kit, scene);
+  const patches = new Patches(kit, scene, 64);
+
   // Rings that run out from the chime and the flare, and the one that closes on a coiling moray.
-  const ring = (color: number): { mesh: THREE.Mesh; material: THREE.MeshBasicMaterial; age: number } => {
-    const material = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false, side: THREE.DoubleSide });
-    const mesh = new THREE.Mesh(new THREE.RingGeometry(0.974, 1, 96).rotateX(-Math.PI / 2), material);
-    mesh.visible = false;
-    mesh.renderOrder = 3;
-    scene.add(mesh);
-    return { mesh, material, age: 1 };
-  };
-  const chimeRing = ring(0xffc873);
-  const flareRing = ring(0xdffcff);
-  const threatRing = ring(0xff5468);
-  const lureRing = ring(0xffb347);
-  const closeRing = ring(0x4ff0c0);
+  const chimeRing = makeRing(scene, 0xffc873);
+  const flareRing = makeRing(scene, 0xdffcff);
+  const threatRing = makeRing(scene, 0xff5468, 9);
+  const lureRing = makeRing(scene, 0xffa53a, 40);
+  const closeRing = makeRing(scene, 0x4ff0c0);
+  const gulpRing = makeRing(scene, 0xa884ff);
   const flash = new THREE.PointLight(0xe8fbff, 0, 40, 1.3);
   scene.add(flash);
 
@@ -155,6 +154,14 @@ function setup(kit: Kit): Game {
     if (wave > 0) sound.play('wave');
   };
 
+  /** Plays a sound from where it happens: to that side, and quieter the further off it is. */
+  const from = (name: SoundName, x: number, z: number, step = 0): void => {
+    const dx = x - player.x;
+    const dz = z - player.z;
+    const side = dx * Math.cos(yaw) - dz * Math.sin(yaw);
+    sound.play(name, step, Math.max(-0.8, Math.min(0.8, side / 18)), Math.max(0.35, Math.min(1, 1.15 - Math.hypot(dx, dz) / 55)));
+  };
+
   const finish = (result: RunResult): void => {
     if (over) return;
     over = true;
@@ -173,28 +180,28 @@ function setup(kit: Kit): Game {
   };
 
   const events: EelEvents = {
-    leaves() { sound.play('leaves'); if (taught < 3) { taught = 3; say('The moray is out. It goes for seahorses that stray far from you.', 5); } else if (turningTide) say('The moray is out. It wants the nets.', 3); },
+    leaves() { from('leaves', eel.x, eel.z); if (taught < 3) { taught = 3; say('The moray is out. It goes for seahorses that stray far from you.', 5); } else if (turningTide) say('The moray is out. It wants the nets.', 3); },
     coils(atDiver, atPen) {
-      sound.play('coil');
+      from('coil', eel.x, eel.z);
       if (atPen) teach('net', 'It coils in front of a net before it rams it. Flare it, or kick into it.');
       else if (atDiver) teach('parry', 'It coils before it strikes. Kick into it then and it breaks off.');
     },
-    strikes() { sound.play('strike'); },
+    strikes() { from('strike', eel.x, eel.z); silt(eel.x, eel.z, 14); life.startle(eel.x, eel.z, 10); },
     catches(horse) {
-      sound.play('catch');
+      from('catch', horse.x, horse.z);
       particles.burst(horse.x, horse.y, horse.z, 26, 4, 0.8, 0.3, 2, 0.6, 0.4);
       say('The moray has one. Flare or kick into it before it gets home.', 4.5);
     },
     drops(horse) {
       rescued += 1;
       float(horse.x, horse.y + 1, horse.z, `Saved +${pay(75)}`, AMBER);
-      sound.play('drop');
+      from('drop', horse.x, horse.z);
       particles.burst(horse.x, horse.y, horse.z, 40, 5, 1, 0.3, 2, 1.4, 0.5, 1);
       say('It let go.', 2.5);
     },
     eats() {
       eaten += 1;
-      sound.play('eaten');
+      from('eaten', eel.x, eel.z);
       const spare = RULES.herd - eaten - NEEDED;
       say(spare > 0 ? `Lost one. You can spare ${spare} more.` : spare === 0 ? 'Lost one. You cannot spare another.' : 'Too few are left.', 4.5);
     },
@@ -214,16 +221,19 @@ function setup(kit: Kit): Game {
       return true;
     },
     parried() {
+      lens.shock(player, 0.9);
       const back = flares < RULES.flareCharges;
       flares = Math.min(RULES.flareCharges, flares + 1);
-      sound.play('parry');
+      from('parry', eel.x, eel.z);
       jar(0.35);
       const n = pay(60);
       float(eel.x, 3, eel.z, back ? `Strike broken +${n}, flare back` : `Strike broken +${n}`, GREEN);
       particles.burst(eel.x, 1.6, eel.z, 46, 9, 0.7, 0.3, 0.9, 2, 1.7);
     },
     stung() {
-      sound.play('stun');
+      gulpRing.age = 0;
+      gulpRing.mesh.position.set(eel.x, seabed(eel.x, eel.z) + 1, eel.z);
+      from('stun', eel.x, eel.z);
       jar(0.3);
       float(eel.x, 3, eel.z, `Moray stung +${pay(90)}`, GREEN);
       particles.burst(eel.x, 1.6, eel.z, 70, 8, 1.1, 0.32, 1.1, 0.8, 2.2);
@@ -234,11 +244,22 @@ function setup(kit: Kit): Game {
       pen.wear += 1;
       pen.jolt = 1;
       shake = Math.max(shake, 0.3);
-      sound.play('ram');
+      from('ram', eel.x, eel.z);
       particles.burst(eel.x, 1.5, eel.z, 40, 7, 0.9, 0.34, 1.6, 0.7, 0.6);
+      silt(eel.x, eel.z, 16);
+      lens.shock(player.clone().set(eel.x, 1.5, eel.z), 0.7);
       if (pen.wear >= water.rams) open(pen, index, 'rammed');
       else say(`The ${PEN_NAMES[index]} net is holding. ${pen.wear + 1 === water.rams ? 'One more ram will' : 'Two more rams will'} open it.`, 3.5);
     },
+  };
+
+  /** A cloud of sand kicked up off the bottom. */
+  const silt = (x: number, z: number, amount: number): void => {
+    for (let i = 0; i < amount; i += 1) {
+      const a = Math.random() * Math.PI * 2;
+      const v = 0.8 + Math.random() * 2.4;
+      particles.emit({ x, y: seabed(x, z) + 0.3, z, vx: Math.cos(a) * v, vy: 0.5 + Math.random() * 0.9, vz: Math.sin(a) * v, life: 1.2 + Math.random() * 1.2, size: 0.7 + Math.random() * 0.7, r: 0.13, g: 0.13, b: 0.1, drag: 1.5 });
+    }
   };
 
   /** A blow that lands: the view jolts and the moment hangs. */
@@ -257,25 +278,26 @@ function setup(kit: Kit): Game {
     penned -= out.length;
     closed -= 1;
     for (const h of out) particles.burst(h.x, h.y, h.z, 20, 4, 0.9, 0.28, 2, 1, 0.5);
-    sound.play('burst');
+    from('burst', pen.x, pen.z);
     say(`The ${PEN_NAMES[index]} pen is ${how} open and two are out. ${turningTide ? 'Herd them back in before the tide clock runs out.' : 'Herd them back in.'}`, 5);
   };
 
   const crabEvents: CrabEvents = {
-    sets(pen, name) { sound.play('crab'); say(`A crab is going for the ${name} net. Kick into it. Light does not scare it.`, 5); },
+    sets(pen, name) { from('crab', crab.x, crab.z); say(`A crab is going for the ${name} net. Kick into it. Light does not scare it.`, 5); },
     snips() {
       const near = Math.max(0, 1 - Math.hypot(crab.x - player.x, crab.z - player.z) / 40);
-      if (near > 0.1) sound.play('snip');
+      if (near > 0.1) from('snip', crab.x, crab.z);
       const pen = pens.list[crab.target];
       if (pen) pen.jolt = Math.max(pen.jolt, 0.4);
       particles.burst(crab.x, 1.2, crab.z, 6, 3, 0.5, 0.2, 1.6, 1.3, 0.8);
     },
     cuts(pen) { open(pen, pens.list.indexOf(pen), 'cut'); },
     tossed() {
-      sound.play('toss');
+      from('toss', crab.x, crab.z);
       jar(0.22);
       float(crab.x, 2.4, crab.z, `Crab off +${pay(50)}`, GREEN);
-      particles.burst(crab.x, 1.2, crab.z, 40, 6, 0.9, 0.34, 0.5, 0.42, 0.3);
+      silt(crab.x, crab.z, 18);
+      lens.shock(player, 0.6);
     },
   };
 
@@ -283,7 +305,7 @@ function setup(kit: Kit): Game {
     diverX: 0, diverZ: 0, playing: false, threat: null, currentX: 0, currentZ: 0, pens: pens.list, lure: false, jellies: jellies.list,
     stings: (x, z) => jellies.touching(x, z) !== null,
     stung(horse) {
-      sound.play('sting');
+      from('sting', horse.x, horse.z);
       particles.burst(horse.x, horse.y, horse.z, 18, 4, 0.7, 0.24, 1, 0.7, 2.1);
       teach('numb', 'A stung seahorse hangs numb. Brush against it to wake it before the moray comes.');
     },
@@ -307,7 +329,7 @@ function setup(kit: Kit): Game {
         const n = pay(100 + together * 30);
         float(horse.x, horse.y + 1.4, horse.z, chain > 1 ? `${chain} together +${n}, tide +${Math.round(held)} s` : `+${n}, tide +${Math.round(held)} s`, chain > 1 ? GREEN : AMBER);
       }
-      sound.play('penned', penned - 1);
+      from('penned', horse.x, horse.z, penned - 1);
       particles.burst(horse.x, horse.y, horse.z, 24, 4, 0.9, 0.26, 2, 1.3, 0.5, 1);
       if (pen.count < RULES.penHolds) {
         if (penned === 1) teach('together', 'Penned. Each one holds the tide back, and longer when they come in together.');
@@ -316,7 +338,8 @@ function setup(kit: Kit): Game {
       pen.closed = true;
       closed += 1;
       pen.wear = 0;
-      sound.play('closed');
+      from('closed', pen.x, pen.z);
+      lens.shock(player.clone().set(pen.x, 1.5, pen.z), 0.6);
       closeRing.age = 0;
       closeRing.mesh.position.set(pen.x, seabed(pen.x, pen.z) + 0.6, pen.z);
       particles.burst(pen.x, 3, pen.z, 90, 8, 1.8, 0.3, 0.5, 2, 1.5, 1);
@@ -378,6 +401,8 @@ function setup(kit: Kit): Game {
       const r = Math.random() * 20;
       particles.emit({ x: focus.x + Math.cos(a) * r - flockContext.currentX * 3, y: 0.5 + Math.random() * 5, z: focus.z + Math.sin(a) * r - flockContext.currentZ * 3, vx: flockContext.currentX * 6, vy: 0.2, vz: flockContext.currentZ * 6, life: 1.6, size: 0.12 + Math.random() * 0.16, r: 0.7, g: 0.85, b: 1.4 });
     }
+    // The crab's feet stir the sand as it walks.
+    if (crab.mood === 'walk' && Math.random() < dt * 9) silt(crab.x + (Math.random() - 0.5) * 2, crab.z + (Math.random() - 0.5) * 2, 1);
     // Sparks from whatever is following, drawn to the lantern.
     if (luring > 0.3) for (const h of flock.horses) if (h.state === 'free' && h.called > 0 && Math.random() < dt * 5) {
       particles.emit({ x: h.x, y: h.y + 0.5, z: h.z, vx: (diver.lampAt.x - h.x) * 0.9, vy: 0.3, vz: (diver.lampAt.z - h.z) * 0.9, life: 0.9, size: 0.17, r: 2, g: 1.3, b: 0.5 });
@@ -386,13 +411,13 @@ function setup(kit: Kit): Game {
     if (eel.hunting && Math.random() < dt * 14) particles.emit({ x: eel.x, y: seabed(eel.x, eel.z) + 0.4, z: eel.z, vx: (Math.random() - 0.5) * 1.4, vy: 0.5, vz: (Math.random() - 0.5) * 1.4, life: 1.6, size: 0.5, r: 0.16, g: 0.18, b: 0.12, drag: 0.8 });
   };
 
-  const growRing = (r: typeof chimeRing, dt: number, reach: number, seconds: number): void => {
+  const growRing = (r: Ring, dt: number, reach: number, seconds: number): void => {
     if (r.age >= 1) return;
     r.age = Math.min(1, r.age + dt / seconds);
     const eased = 1 - Math.pow(1 - r.age, 2.4);
     r.mesh.visible = r.age < 1;
     r.mesh.scale.setScalar(0.5 + eased * (reach - 0.5));
-    r.material.opacity = (1 - r.age) * (kit.reducedMotion ? 0.45 : 0.85);
+    r.opacity.value = (1 - r.age) * (kit.reducedMotion ? 0.55 : 1.3);
   };
 
   /** Everything that moves whether or not a run is being played. */
@@ -405,17 +430,19 @@ function setup(kit: Kit): Game {
     diver.group.rotation.y = facing;
     diver.group.visible = !(safe > 0 && !over && !kit.reducedMotion && Math.floor(clock * 12) % 2 === 0);
     diver.update(dt, { time: clock, speed, kicking: kick > 0, ringing: Math.max(ringing, luring * 0.4), turning });
-    diver.lantern.intensity = 46 + ringing * 60 + luring * 110;
-    diver.lantern.distance = 17 + luring * 8;
+    diver.lantern.intensity = 34 + ringing * 26 + luring * 30;
+    diver.lantern.distance = 18 + luring * 8;
     punch = Math.max(0, punch - dt * 3.2);
     drift += ((turningTide || turn() > 0.6 ? 1 : 0) - drift) * Math.min(1, dt * 0.8);
     lureRing.mesh.visible = luring > 0.05;
     if (lureRing.mesh.visible) {
       lureRing.mesh.position.set(player.x, seabed(player.x, player.z) + 0.6, player.z);
       lureRing.mesh.scale.setScalar(RULES.lureReach * luring * (kit.reducedMotion ? 1 : 1 + Math.sin(clock * 7) * 0.012));
-      lureRing.material.opacity = luring * 0.6;
+      lureRing.opacity.value = luring * 0.62;
+      lureRing.turn.value = kit.reducedMotion ? 0 : clock * 1.6;
     }
     growRing(closeRing, dt, PEN_RADIUS * 3, 1.4);
+    growRing(gulpRing, dt, 5, 0.6);
     jellies.draw(clock, kit.reducedMotion);
     crab.draw(dt, clock);
     vents.update(dt, clock, focus, particles);
@@ -427,14 +454,27 @@ function setup(kit: Kit): Game {
     if (threatRing.mesh.visible) {
       threatRing.mesh.position.set(eel.x, seabed(eel.x, eel.z) + 0.4, eel.z);
       threatRing.mesh.scale.setScalar(2.4 + (kit.reducedMotion ? 0 : Math.sin(clock * 16) * 0.2));
-      threatRing.material.opacity = eel.warning * 0.9;
+      threatRing.opacity.value = eel.warning * 1.6;
+      threatRing.turn.value = kit.reducedMotion ? 0 : clock * 9;
     }
     ambient(dt);
     world.update(dt, clock, player, turn());
-    pens.update(dt, clock);
+    pens.update(dt, clock, player);
+    const out = eel.hunting || eel.mood === 'slip';
+    life.update(dt, clock, player, eel.hunting ? eel : null, world.detail());
+    if (out) world.uniforms.uHunter.value.set(eel.x, seabed(eel.x, eel.z) + 1.2, eel.z); else world.uniforms.uHunter.value.y = -99;
+    // Dark under everything that swims or walks.
+    patches.begin();
+    patches.put(player.x, player.z, 2.6, 5.4, facing);
+    if (out) for (const t of [0.02, 0.2, 0.4, 0.6, 0.8]) { const p = eel.along01(t); patches.put(p.x, p.z, 2.8 - t * 1.4); }
+    if (crab.mood !== 'away') patches.put(crab.x, crab.z, 4.6, 4);
+    for (const j of jellies.list) if (j.live) patches.put(j.x, j.z, 3.4 * j.shown);
+    for (const h of flock.horses) if (h.state !== 'away' && h.state !== 'gone') patches.put(h.x, h.z, 1.9 * h.shown);
+    patches.end(kit.quality !== 'low');
     flock.draw(clock, camera, player);
     kit.renderer.getDrawingBufferSize(buffer);
     particles.update(dt, buffer.y, camera.fov);
+    lens.update(dt);
     lens.time.value = clock;
     lens.tide.value = turn();
     const low = Math.max(0, 0.4 - health) * 1.4;
@@ -461,6 +501,8 @@ function setup(kit: Kit): Game {
         if (want > 0.2) kickWay.set(wantX / want, 0, wantZ / want); else kickWay.set(Math.sin(facing), 0, Math.cos(facing));
         sound.play('kick');
         punch = 1;
+        silt(player.x, player.z, 7);
+        life.startle(player.x, player.z, 5);
         health -= RULES.kickAir;
         particles.burst(player.x - kickWay.x, player.y, player.z - kickWay.z, 22, 3, 1, 0.24, 0.5, 0.9, 1, 2);
       } else sound.play('still');
@@ -483,7 +525,16 @@ function setup(kit: Kit): Game {
       const dx = player.x - b.x;
       const dz = player.z - b.z;
       const d = Math.hypot(dx, dz) || 0.01;
-      if (d < b.r + 0.7) { player.x = b.x + (dx / d) * (b.r + 0.7); player.z = b.z + (dz / d) * (b.r + 0.7); }
+      if (d > b.r + 0.7) continue;
+      player.x = b.x + (dx / d) * (b.r + 0.7);
+      player.z = b.z + (dz / d) * (b.r + 0.7);
+      // Swum at head on, a rock is slid round and not stopped at.
+      const into = -(velocity.x * dx + velocity.z * dz) / d;
+      if (into > 0) {
+        const way = velocity.z * dx - velocity.x * dz >= 0 ? 1 : -1;
+        player.x -= (dz / d) * way * into * 0.75 * dt;
+        player.z += (dx / d) * way * into * 0.75 * dt;
+      }
     }
     const out = Math.hypot(player.x, player.z);
     if (out > REACH) { player.x *= REACH / out; player.z *= REACH / out; }
@@ -504,6 +555,7 @@ function setup(kit: Kit): Game {
         chimeRing.age = 0;
         chimeRing.mesh.position.set(player.x, player.y, player.z);
         sound.play('chime');
+        lens.shock(player, 0.4);
         const heard = flock.call(player.x, player.z);
         eel.hear(player.x, player.z);
         particles.burst(diver.lampAt.x, diver.lampAt.y, diver.lampAt.z, 30, 5, 1, 0.22, 2, 1.4, 0.5);
@@ -516,13 +568,15 @@ function setup(kit: Kit): Game {
         flares -= 1;
         flareRing.age = 0;
         flareRing.mesh.position.set(player.x, player.y, player.z);
-        flash.position.set(player.x, player.y + 3, player.z);
-        flash.intensity = kit.reducedMotion ? 130 : 520;
+        flash.position.set(player.x, player.y + 6, player.z);
+        lens.shock(player, 1);
+        life.startle(player.x, player.z, 13);
+        flash.intensity = kit.reducedMotion ? 90 : 300;
         sound.play('flare');
         particles.burst(player.x, player.y, player.z, 70, 13, 0.8, 0.26, 1.4, 2, 2.1);
         flock.scatter(player.x, player.z, 6, 1.1);
         if (jellies.light(player.x, player.z, RULES.flareReach) > 0) teach('lit', 'A flare lights jellyfish up. For a few seconds they sting further: you, the herd, and the moray.');
-        if (eel.dazzle(player.x, player.z, RULES.flareReach, events)) { float(eel.x, 3, eel.z, `Driven off +${pay(25)}`, GREEN); sound.play('driven'); }
+        if (eel.dazzle(player.x, player.z, RULES.flareReach, events)) { float(eel.x, 3, eel.z, `Driven off +${pay(25)}`, GREEN); from('driven', eel.x, eel.z); }
       } else sound.play('still');
     }
   };
@@ -595,7 +649,7 @@ function setup(kit: Kit): Game {
     if (turningTide && closed === pens.list.length) hold -= dt;
 
     // The opening, a thing at a time: drive one in, then the chime, then the lantern.
-    if (taught === 0 && time > 0.4) { taught = 1; say('Swim up behind a seahorse and it backs away. Drive it into the lit pen, to the west.', 7); }
+    if (taught === 0 && time > 0.4) { taught = 1; say('Swim at a seahorse and it backs away. Drive it west, into the lit pen.', 7); }
     if (taught < 2 && time > 13) teach('call', `${word(input, 'Click or press F', 'Pull the right trigger', 'Tap Chime')} to ring the chime. The nearest four follow it.`);
     if (best >= 3 || time > 45) teach('lure', `${word(input, 'Hold E', 'Hold X', 'Hold Lantern')} and everything near follows for as long as you hold it. It burns air and draws the moray.`);
     quiet -= dt;
@@ -667,7 +721,7 @@ function setup(kit: Kit): Game {
       turningTide = false; hold = RULES.hold; bittenAt = -99; stungAt = -99; beatAt = 0; gasped = false; quiet = 0;
       lessons.length = 0; floaters.length = 0; told.clear();
       over = false;
-      chimeRing.age = 1; flareRing.age = 1; closeRing.age = 1; chimeRing.mesh.visible = false; flareRing.mesh.visible = false; closeRing.mesh.visible = false;
+      chimeRing.age = 1; flareRing.age = 1; closeRing.age = 1; gulpRing.age = 1; gulpRing.mesh.visible = false; chimeRing.mesh.visible = false; flareRing.mesh.visible = false; closeRing.mesh.visible = false;
       flash.intensity = 0;
       flock.reset();
       pens.reset();
@@ -797,6 +851,12 @@ function setup(kit: Kit): Game {
   yaw = 0.6;
   player.y = seabed(player.x, player.z) + 2.7;
   placeCamera(0, true, true);
+  // Build every shader now, the hidden animals' too, so none of them stalls a frame when it first comes out.
+  const target = kit.quality === 'low' ? null : new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType });
+  kit.renderer.setRenderTarget(target);
+  kit.renderer.compile(scene, camera);
+  kit.renderer.setRenderTarget(null);
+  if (target) target.dispose();
   return game;
 }
 

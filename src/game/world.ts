@@ -2,13 +2,21 @@
 // den, shafts of light and every lamp that is not carried by something alive.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
-import { BOULDERS, DEN, KELP_GROVES, kelpAt, PEN_RADIUS, PEN_SPOTS, seabed, START } from './layout';
+import { BOULDERS, DEN, KELP_GROVES, kelpAt, PEN_MOUTH, PEN_RADIUS, PEN_SPOTS, seabed, START } from './layout';
+import { patchMaterial, patchMatrix } from './effects';
+import { anemoneGeometry, shellGeometry, starfishGeometry, urchinGeometry } from './reef';
 import { sea, type SeaUniforms } from './shading';
 import { grassGeometry, kelpGeometry, merged, painted, rockGeometry, taperTube } from './shapes';
 import { causticTexture, coralTextures, kelpTextures, makeRng, rockTextures, sandTextures, shaftTexture } from './textures';
 
+/** The side of a square of growth, in metres, and of the larger squares that rock and coral are set out in. */
+const SQUARE = 22;
+const WIDE_SQUARE = 46;
+
 export interface World {
   uniforms: SeaUniforms;
+  /** 0 to 1: how much of the growth is drawn at the player's quality setting. */
+  detail(): number;
   /** focus is where the diver is. turn is 0 in slack water and 1 as the tide turns. */
   update(dt: number, time: number, focus: THREE.Vector3, turn: number): void;
 }
@@ -40,13 +48,14 @@ function reflections(kit: Kit): THREE.Texture {
 
 export function buildWorld(kit: Kit, scene: THREE.Scene): World {
   const rand = makeRng(4107);
-  const detail = kit.quality === 'high' ? 1 : kit.quality === 'medium' ? 0.7 : 0.45;
+  const detail = (): number => (kit.quality === 'high' ? 1 : kit.quality === 'medium' ? 0.7 : 0.45);
   const uniforms: SeaUniforms = {
     uTime: { value: 0 },
     uFocus: { value: new THREE.Vector3(START.x, 3, START.z) },
     uCaustic: { value: causticTexture(kit) },
-    uCausticLight: { value: new THREE.Color(0.5, 0.88, 0.95) },
+    uCausticLight: { value: new THREE.Color(0.3, 0.82, 0.95) },
     uSurge: { value: 0 },
+    uHunter: { value: new THREE.Vector3(0, -99, 0) },
   };
 
   // ---- water and light -----------------------------------------------------
@@ -59,11 +68,9 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
   scene.background = water;
   scene.environment = reflections(kit);
   scene.environmentIntensity = 0.42;
-  scene.add(new THREE.HemisphereLight(0x6fb6d2, 0x14242e, 0.72));
+  scene.add(new THREE.HemisphereLight(0x5fb4d8, 0x10222e, 0.62));
   const sun = new THREE.DirectionalLight(0xc4e6f2, 1.55);
   sun.castShadow = true;
-  const shadowSize = kit.quality === 'high' ? 2048 : 1024;
-  sun.shadow.mapSize.set(shadowSize, shadowSize);
   sun.shadow.camera.left = -30;
   sun.shadow.camera.right = 30;
   sun.shadow.camera.top = 30;
@@ -72,6 +79,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
   sun.shadow.camera.far = 90;
   sun.shadow.bias = -0.0008;
   sun.shadow.normalBias = 0.06;
+  sun.shadow.radius = 2.2;
   scene.add(sun, sun.target);
 
   // ---- materials -----------------------------------------------------------
@@ -94,18 +102,37 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
   const matrix = (x: number, y: number, z: number, turn: number, sx: number, sy: number, sz: number, lean = 0): THREE.Matrix4 =>
     new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), spin.setFromEuler(euler.set(lean, turn, lean * 0.7)), new THREE.Vector3(sx, sy, sz));
   const tint = new THREE.Color();
-  const place = (geometry: THREE.BufferGeometry, material: THREE.Material, matrices: THREE.Matrix4[], colors: THREE.Color[] | null, cast: boolean): THREE.InstancedMesh => {
-    const mesh = new THREE.InstancedMesh(geometry, material, Math.max(1, matrices.length));
-    mesh.count = matrices.length;
+  const growth: Array<{ mesh: THREE.InstancedMesh; full: number }> = [];
+  /**
+   * Sets out many of one thing, in squares of the seabed, so that squares out of
+   * view (and out of the sun's view) cost nothing. thins is for growth that a
+   * lower quality setting draws less of.
+   */
+  const place = (geometry: THREE.BufferGeometry, material: THREE.Material, matrices: THREE.Matrix4[], colors: THREE.Color[] | null, cast: boolean, thins = false, depth: THREE.Material | null = null): void => {
+    const side = thins ? SQUARE : WIDE_SQUARE;
+    const squares = new Map<string, number[]>();
     matrices.forEach((m, i) => {
-      mesh.setMatrixAt(i, m);
-      mesh.setColorAt(i, colors ? colors[i] : tint.setScalar(0.7 + rand() * 0.45));
+      const key = `${Math.floor(m.elements[12] / side)},${Math.floor(m.elements[14] / side)}`;
+      const square = squares.get(key);
+      if (square) square.push(i); else squares.set(key, [i]);
     });
-    mesh.castShadow = cast;
-    mesh.receiveShadow = true;
-    mesh.frustumCulled = false;
-    scene.add(mesh);
-    return mesh;
+    for (const square of squares.values()) {
+      // Shuffled, so that drawing fewer thins the whole square evenly.
+      for (let i = square.length - 1; i > 0; i -= 1) { const j = Math.floor(rand() * (i + 1)); const kept = square[i]; square[i] = square[j]; square[j] = kept; }
+      const mesh = new THREE.InstancedMesh(geometry, material, square.length);
+      square.forEach((from, i) => {
+        mesh.setMatrixAt(i, matrices[from]);
+        mesh.setColorAt(i, colors ? colors[from] : tint.setScalar(0.7 + rand() * 0.45));
+      });
+      mesh.castShadow = cast;
+      mesh.receiveShadow = true;
+      if (depth) mesh.customDepthMaterial = depth;
+      mesh.computeBoundingSphere();
+      // Room for what the current bends out of its place.
+      if (mesh.boundingSphere) mesh.boundingSphere.radius += 3.5;
+      if (thins) growth.push({ mesh, full: square.length });
+      scene.add(mesh);
+    }
   };
   /** A random spot between two distances from a point. */
   const around = (x: number, z: number, near: number, far: number): { x: number; z: number } => {
@@ -204,7 +231,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
     coralColors[kind].push(new THREE.Color(shades[kind][Math.floor(rand() * 3)]));
   };
   for (const b of BOULDERS) for (let i = 0; i < 9; i += 1) setCoral(around(b.x, b.z, b.r, b.r * 1.8));
-  for (let i = 0; i < 150 * detail; i += 1) setCoral(around(0, 0, 47, 54));
+  for (let i = 0; i < 150; i += 1) setCoral(around(0, 0, 47, 54));
   // Behind each pen, never in front of its mouth.
   for (const p of PEN_SPOTS) for (let i = 0; i < 12; i += 1) { const s = around(p.x, p.z, PEN_RADIUS + 1.2, PEN_RADIUS + 2.6); if (Math.hypot(s.x, s.z) > Math.hypot(p.x, p.z) - 2) setCoral(s); }
   corals.forEach((g, i) => place(g, coralMaterial, coralSets[i], coralColors[i], true));
@@ -214,32 +241,80 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
   const plantSets: THREE.Matrix4[][] = plants.map(() => []);
   const setPlant = (x: number, z: number, h: number): void => {
     const wide = 0.75 + rand() * 0.45;
-    plantSets[Math.floor(rand() * plants.length)].push(matrix(x, seabed(x, z) - 0.1, z, rand() * 6.3, wide, h, wide));
+    plantSets[(Math.floor(x / SQUARE) * 5 + Math.floor(z / SQUARE) * 3 + 60) % plants.length].push(matrix(x, seabed(x, z) - 0.1, z, rand() * 6.3, wide, h, wide));
   };
   for (const g of KELP_GROVES) {
-    const amount = Math.round(g.r * g.r * 0.95 * detail);
+    const amount = Math.round(g.r * g.r * 0.95);
     for (let i = 0; i < amount; i += 1) {
       const s = around(g.x, g.z, 0, g.r);
       setPlant(s.x, s.z, 4.2 + rand() * 4.4 * (1 - (Math.hypot(s.x - g.x, s.z - g.z) / g.r) * 0.5));
     }
   }
-  for (let i = 0; i < 260 * detail; i += 1) {
+  for (let i = 0; i < 260; i += 1) {
     const s = around(0, 0, 53, 66);
     if (Math.hypot(s.x - DEN.x, s.z - DEN.z) > 6) setPlant(s.x, s.z, 4 + rand() * 4);
   }
-  plants.forEach((g, i) => { place(g, kelpMaterial, plantSets[i], null, true).customDepthMaterial = kelpDepth; });
+  plants.forEach((g, i) => { place(g, kelpMaterial, plantSets[i], null, true, true, kelpDepth); });
   // Low weed in the lanes, so the sand is never bare.
   const weeds: THREE.Matrix4[] = [];
-  for (let i = 0; i < 520 * detail; i += 1) {
+  for (let i = 0; i < 520; i += 1) {
     const s = around(0, 0, 0, 52);
     if (PEN_SPOTS.some((p) => Math.hypot(s.x - p.x, s.z - p.z) < PEN_RADIUS + 0.6)) continue;
     const wide = 0.9 + rand() * 0.9;
     weeds.push(matrix(s.x, seabed(s.x, s.z) - 0.05, s.z, rand() * 6.3, wide, 0.8 + rand() * 0.9, wide));
   }
-  place(grassGeometry(9, 13), kelpMaterial, weeds, null, false);
+  place(grassGeometry(9, 13), kelpMaterial, weeds, null, false, true);
+
+  // ---- small life on the bottom, and the dark under what stands there --------
+  const softMaterial = sea(new THREE.MeshStandardMaterial({ map: polyps.map, bumpMap: polyps.bump, bumpScale: 0.6, roughness: 0.42, vertexColors: true, emissive: 0x241420 }), uniforms, { sway: true, bend: 0.2 });
+  const spots: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material; amount: number; low: number; high: number; tones: number[]; tilt: number }> = [
+    { geometry: anemoneGeometry(), material: softMaterial, amount: 34, low: 0.8, high: 1.5, tones: [0xf07aa8, 0x8fe0c8, 0xc8a0f0], tilt: 0 },
+    { geometry: urchinGeometry(), material: coralMaterial, amount: 26, low: 0.7, high: 1.3, tones: [0x3a2a5a, 0x5a2040, 0x24344a], tilt: 0.2 },
+    { geometry: starfishGeometry(), material: coralMaterial, amount: 32, low: 0.7, high: 1.4, tones: [0xd8506a, 0xb87ac0, 0xd07a58], tilt: 0 },
+    { geometry: shellGeometry(), material: coralMaterial, amount: 54, low: 0.5, high: 1.2, tones: [0xe8d8c8, 0xc8a8b0, 0xa8b8c0], tilt: 0.5 },
+  ];
+  const dark: THREE.Matrix4[] = [];
+  for (const kind of spots) {
+    const matrices: THREE.Matrix4[] = [];
+    const colors: THREE.Color[] = [];
+    for (let i = 0; i < kind.amount; i += 1) {
+      // Half of them keep close to a boulder.
+      const b = BOULDERS[i % BOULDERS.length];
+      const s = i % 2 === 0 ? around(b.x, b.z, b.r + 0.4, b.r * 2.6) : around(0, 0, 4, 50);
+      if (PEN_SPOTS.some((p) => Math.hypot(s.x - p.x, s.z - p.z) < PEN_RADIUS + 3)) continue;
+      const size = kind.low + rand() * (kind.high - kind.low);
+      matrices.push(matrix(s.x, seabed(s.x, s.z) - 0.03, s.z, rand() * 6.3, size, size, size, (rand() - 0.5) * kind.tilt));
+      colors.push(new THREE.Color(kind.tones[Math.floor(rand() * kind.tones.length)]));
+      dark.push(patchMatrix(new THREE.Matrix4(), s.x, s.z, size * 1.9));
+    }
+    place(kind.geometry, kind.material, matrices, colors, true);
+  }
+  for (const b of BOULDERS) dark.push(patchMatrix(new THREE.Matrix4(), b.x, b.z, b.r * 3.5));
+  for (const p of PEN_SPOTS) for (let i = 0; i < 15; i += 1) {
+    const a = Math.atan2(-p.x, -p.z) + PEN_MOUTH + ((Math.PI * 2 - PEN_MOUTH * 2) * i) / 14;
+    dark.push(patchMatrix(new THREE.Matrix4(), p.x + Math.sin(a) * PEN_RADIUS, p.z + Math.cos(a) * PEN_RADIUS, 1.5));
+  }
+  for (const set of coralSets) for (const m of set) dark.push(patchMatrix(new THREE.Matrix4(), m.elements[12], m.elements[14], 2.2));
+  const under = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), patchMaterial(kit), dark.length);
+  dark.forEach((m, i) => under.setMatrixAt(i, m));
+  under.frustumCulled = false;
+  under.renderOrder = -2;
+  scene.add(under);
 
   // ---- shafts of light -----------------------------------------------------
-  const shaftMaterial = new THREE.MeshBasicMaterial({ map: shaftTexture(kit), color: 0x3c8a80, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+  // Each fades out as the camera comes near it, or it would fill the view with white.
+  const shaftLight = { value: new THREE.Color(0x3c8a80) };
+  const shaftMaterial = new THREE.ShaderMaterial({
+    uniforms: { uMap: { value: shaftTexture(kit) }, uLight: shaftLight },
+    vertexShader: 'varying vec2 vUv; varying float vFar; void main() { vUv = uv; vec4 at = modelViewMatrix * vec4(position, 1.0); vFar = -at.z; gl_Position = projectionMatrix * at; }',
+    fragmentShader: `uniform sampler2D uMap; uniform vec3 uLight; varying vec2 vUv; varying float vFar;
+void main() {
+  gl_FragColor = vec4(texture2D(uMap, vUv).rgb * uLight * smoothstep(7.0, 22.0, vFar) * exp(-vFar * 0.012), 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+  });
   const shafts: THREE.Mesh[] = [];
   for (let i = 0; i < 14; i += 1) {
     const shaft = new THREE.Mesh(new THREE.PlaneGeometry(5 + rand() * 6, 34), shaftMaterial);
@@ -250,20 +325,45 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
     shafts.push(shaft);
   }
 
+  // Follow the diver in whole steps of the shadow map, or its edges crawl.
+  const sunWay = new THREE.Vector3(14, 44, -16);
+  const across = new THREE.Vector3(0, 1, 0).cross(sunWay).normalize();
+  const along = sunWay.clone().cross(across).normalize();
+  let drawnAt: Kit['quality'] | null = null;
+  /** The quality setting can change while the game runs. */
+  const suit = (): void => {
+    if (kit.quality === drawnAt) return;
+    drawnAt = kit.quality;
+    const size = drawnAt === 'high' ? 2048 : 1024;
+    if (sun.shadow.mapSize.x !== size) {
+      sun.shadow.mapSize.set(size, size);
+      if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+    }
+    for (const g of growth) g.mesh.count = Math.ceil(g.full * detail());
+  };
+  suit();
+
   return {
     uniforms,
+    detail,
     update(dt, time, focus, turn) {
+      suit();
       uniforms.uTime.value = time;
       uniforms.uFocus.value.copy(focus);
       uniforms.uSurge.value += (turn - uniforms.uSurge.value) * Math.min(1, dt);
       water.lerp(wanted.copy(slackWater).lerp(turnedWater, turn), Math.min(1, dt * 1.5));
       fog.color.copy(water);
       sun.intensity = 1.55 - turn * 0.6;
-      uniforms.uCausticLight.value.setRGB(0.5 - turn * 0.15, 0.88 - turn * 0.45, 0.95 - turn * 0.2);
-      sun.target.position.set(focus.x, 0, focus.z);
-      sun.position.set(focus.x + 14, 44, focus.z - 16);
+      uniforms.uCausticLight.value.setRGB(0.3 + turn * 0.04, 0.82 - turn * 0.4, 0.95 - turn * 0.15);
+      const step = 60 / sun.shadow.mapSize.x;
+      const right = Math.round((focus.x * across.x + focus.z * across.z) / step) * step;
+      const ahead = Math.round((focus.x * along.x + focus.z * along.z) / step) * step;
+      sun.target.position.copy(across).multiplyScalar(right).addScaledVector(along, ahead);
+      // Back down the sun's own line to the seabed.
+      sun.target.position.addScaledVector(sunWay, -sun.target.position.y / sunWay.y);
+      sun.position.copy(sun.target.position).add(sunWay);
       shafts.forEach((s, i) => { s.rotation.z = 0.24 + Math.sin(time * 0.17 + i) * 0.06; });
-      shaftMaterial.opacity = 0.17 + Math.sin(time * 0.4) * 0.04;
+      shaftLight.value.setRGB(0.05, 0.27, 0.25).multiplyScalar(0.75 + Math.sin(time * 0.4) * 0.18);
     },
   };
 }

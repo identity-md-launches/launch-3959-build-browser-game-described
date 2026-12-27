@@ -203,10 +203,52 @@ export function eelTextures(kit: Kit): Relief {
   const map = paint(kit, size, (i) => {
     const line = Math.max(0, 1 - edge[i] * 5);
     const s = 0.7 + noise[i] * 0.6;
-    return [(0.13 + line * 0.5) * s, (0.2 + line * 0.52) * s, (0.1 + line * 0.2) * s];
+    return [(0.24 + line * 0.55) * s, (0.33 + line * 0.55) * s, (0.17 + line * 0.24) * s];
   });
   const bump = paint(kit, size, (i) => { const v = Math.min(1, edge[i] * 3) * 0.7 + noise[i] * 0.3; return [v, v, v]; });
   return { map: finish(map, true, true), bump: finish(bump, true, false) };
+}
+
+/** Two rows of lights down the moray's back, each a soft spot. Black between, so only they glow. */
+export function spotTexture(kit: Kit): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = paint(kit, size, (i, x, y) => {
+    let v = 0;
+    for (const [cx, cy, r] of [[0.14, 0.25, 0.12], [0.86, 0.25, 0.12], [0.07, 0.75, 0.08], [0.93, 0.75, 0.08], [0.23, 0.72, 0.07], [0.77, 0.72, 0.07]]) {
+      v += Math.pow(Math.max(0, 1 - Math.hypot(x / size - cx, (y / size - cy) * 1.4) / r), 0.8);
+    }
+    return [v, v, v];
+  });
+  return finish(canvas, true, true);
+}
+
+/** Fish scales: overlapping rows, bright at the lip. Pale, so each shoal takes its own colour. */
+export function scaleTextures(kit: Kit): Relief {
+  const size = 128;
+  const cell = size / 8;
+  const scale = (x: number, y: number): number => {
+    const row = Math.floor(y / cell);
+    const cx = ((x + (row % 2) * cell * 0.5) % cell) - cell / 2;
+    return Math.min(1, Math.hypot(cx, y % cell) / cell);
+  };
+  const map = paint(kit, size, (i, x, y) => { const v = 0.55 + scale(x, y) * 0.45; return [v, v, v]; });
+  const bump = paint(kit, size, (i, x, y) => { const v = 1 - scale(x, y); return [v, v, v]; });
+  return { map: finish(map, true, true), bump: finish(bump, true, false) };
+}
+
+/** A manta's back: slate, scarred, with two pale shoulders. */
+export function mantaTextures(kit: Kit): Relief {
+  const size = 256;
+  const noise = fbmField(size, 6, 5, 95);
+  const map = paint(kit, size, (i, x, y) => {
+    const u = Math.abs(x / size - 0.5) * 2;
+    const v = 1 - y / size;
+    const shoulder = Math.max(0, 1 - Math.hypot((u - 0.3) * 2.4, (v - 0.72) * 4.5)) * 0.75;
+    const s = 0.12 + noise[i] * 0.16 + shoulder * 0.62;
+    return [s * 0.82, s * 0.98, s * 1.12];
+  });
+  const bump = paint(kit, size, (i) => [noise[i], noise[i], noise[i]]);
+  return { map: finish(map, false, true), bump: finish(bump, false, false) };
 }
 
 /** Woven rubber and cloth, for the diver's suit and gear. Pale, so each part takes its own colour. */
@@ -301,7 +343,7 @@ export function glowTexture(kit: Kit): THREE.CanvasTexture {
 export function shaftTexture(kit: Kit): THREE.CanvasTexture {
   const canvas = paint(kit, 128, (i, x, y) => {
     const side = Math.sin((x / 127) * Math.PI);
-    const v = side * side * Math.pow(1 - y / 127, 1.4) * Math.min(1, y / 12);
+    const v = side * side * Math.pow(1 - y / 127, 1.4) * Math.min(1, y / 40);
     return [v, v, v];
   });
   return finish(canvas, false, true);

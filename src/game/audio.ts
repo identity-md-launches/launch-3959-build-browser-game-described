@@ -1,6 +1,7 @@
 // Every sound is made here from oscillators and noise: the weight of the
-// water, the tide, slow chords that brighten as the pens fill, the diver's
-// breath, the shepherd's chime, and the moray.
+// water, the tide, slow chords and a plucked tune that fill out as the pens do,
+// a whale far off, the diver's breath, the shepherd's chime, and the moray. What
+// happens in the cove is heard from the side it happens on.
 // Everything connects to the kit's output, so volume and pause just work.
 import type { Kit } from '../platform/kit/types';
 
@@ -26,19 +27,34 @@ export interface SoundState {
 
 export interface Sound {
   update(dt: number, state: SoundState): void;
-  play(name: SoundName, step?: number): void;
+  /** pan is -1 (left) to 1 (right). near is 0 to 1: how loud, by how close. */
+  play(name: SoundName, step?: number, pan?: number, near?: number): void;
 }
 
 const ROOT = 130.81;
 const note = (n: number): number => ROOT * Math.pow(2, n / 12);
 // Four slow chords, open and low. The chime and the pens are tuned to the scale they share.
 const CHORDS: number[][] = [[-12, -5, 2, 4], [-15, -8, 0, 7], [-10, -3, 5, 9], [-17, -5, 0, 4]];
+/** The tune: which notes of the chord it runs through, and how full the music has to be before each one sounds. */
+const TUNE: Array<[number, number]> = [[0, 0], [2, 0.42], [4, 0.2], [3, 0.62], [5, 0.1], [2, 0.5], [6, 0.3], [4, 0.75], [1, 0], [3, 0.42], [5, 0.24], [2, 0.66], [7, 0.12], [4, 0.55], [3, 0.36], [6, 0.8]];
 const SCALE = [12, 14, 16, 19, 21, 24, 26, 28, 31, 33, 36, 38, 40, 43, 45, 48];
 
 export function createSound(kit: Kit): Sound {
   const { ctx, out } = kit.audio;
+  // Everything goes through one limiter, so a flare on top of a ram on top of the drum never clips.
+  const bus = ctx.createDynamicsCompressor();
+  bus.threshold.value = -15;
+  bus.knee.value = 9;
+  bus.ratio.value = 7;
+  bus.attack.value = 0.004;
+  bus.release.value = 0.2;
+  const level = ctx.createGain();
+  level.gain.value = 0.82;
+  bus.connect(level).connect(out);
   const dry = ctx.createGain();
-  dry.connect(out);
+  dry.connect(bus);
+  /** Where the next sound goes in: dry, or a place to one side made for it by play(). */
+  let into: AudioNode = dry;
 
   // The room is water: a long, dull tail.
   const impulse = ctx.createBuffer(2, Math.floor(ctx.sampleRate * 3.2), ctx.sampleRate);
@@ -55,7 +71,7 @@ export function createSound(kit: Kit): Sound {
   room.buffer = impulse;
   const wet = ctx.createGain();
   wet.gain.value = 0.42;
-  room.connect(wet).connect(out);
+  room.connect(wet).connect(bus);
   const send = ctx.createGain();
   send.connect(room);
 
@@ -120,7 +136,7 @@ export function createSound(kit: Kit): Sound {
     gain.gain.setValueAtTime(0.0001, start);
     gain.gain.exponentialRampToValueAtTime(peak, start + attack);
     gain.gain.exponentialRampToValueAtTime(0.0001, start + length);
-    osc.connect(gain).connect(dry);
+    osc.connect(gain).connect(into);
     if (echo > 0) { const e = ctx.createGain(); e.gain.value = echo; gain.connect(e).connect(send); }
     osc.start(start);
     osc.stop(start + length + 0.05);
@@ -138,7 +154,7 @@ export function createSound(kit: Kit): Sound {
     gain.gain.setValueAtTime(0.0001, start);
     gain.gain.exponentialRampToValueAtTime(peak, start + attack);
     gain.gain.exponentialRampToValueAtTime(0.0001, start + length);
-    source.connect(filter).connect(gain).connect(dry);
+    source.connect(filter).connect(gain).connect(into);
     if (echo > 0) { const e = ctx.createGain(); e.gain.value = echo; gain.connect(e).connect(send); }
     source.start(start, Math.random());
     source.stop(start + length + 0.05);
@@ -151,9 +167,24 @@ export function createSound(kit: Kit): Sound {
     for (let i = 0; i < amount; i += 1) { const f = 380 + Math.random() * 700; tone('sine', f, f * 1.9, start + i * 0.055 + Math.random() * 0.05, 0.07 + Math.random() * 0.06, peak * (0.5 + Math.random() * 0.5), 0.4, 0.01); }
   };
 
+  /** A plucked reed: a soft round note with a little wood at the front. */
+  const pluck = (n: number, start: number, peak: number): void => {
+    tone('triangle', note(n), note(n), start, 0.9, peak, 0.9, 0.006);
+    tone('sine', note(n) * 2, note(n) * 2, start, 0.34, peak * 0.42, 0.7, 0.004);
+    tone('sine', note(n) * 3.98, note(n) * 3.98, start, 0.07, peak * 0.3, 0.2, 0.002);
+  };
+  /** Far off, once in a while. */
+  const whale = (start: number): void => {
+    const low = 5 + Math.floor(Math.random() * 3) * 2;
+    tone('sine', note(low - 12), note(low - 5), start, 2.2, 0.03, 1, 0.8);
+    tone('sine', note(low - 5), note(low - 10), start + 2, 2.8, 0.035, 1, 0.7);
+    tone('triangle', note(low - 17), note(low - 12), start + 0.3, 3.6, 0.014, 1, 1);
+  };
+
   let chord = 0;
-  let chordAt = 0;
-  let dropAt = 0;
+  let stepAt = 0;
+  let steps = 0;
+  let whaleAt = 14;
   let breathAt = 0;
   let clock = 0;
   let beatAt = 0;
@@ -182,16 +213,23 @@ export function createSound(kit: Kit): Sound {
         beat += 1;
         beatAt += 0.46 - state.drive * 0.14;
       }
-      if (now >= chordAt) {
-        chordAt = now + 8.5;
-        chord = (chord + 1) % CHORDS.length;
-        voices.forEach((pair, v) => pair.forEach((osc) => osc.frequency.setTargetAtTime(note(CHORDS[chord][v]), now, 1.2)));
+      // The tune. It thins as the moray closes in and fills out with every pen.
+      if (stepAt < now - 1) stepAt = now + 0.05;
+      const fullness = state.playing ? 0.24 + state.warmth * 0.46 + state.drive * 0.3 - state.danger * 0.3 : 0.4;
+      while (stepAt < now + 0.15) {
+        if (steps % 32 === 0) {
+          chord = (chord + 1) % CHORDS.length;
+          const next = stepAt;
+          voices.forEach((pair, v) => pair.forEach((osc) => osc.frequency.setTargetAtTime(note(CHORDS[chord][v]), next, 0.9)));
+          tone('sine', note(CHORDS[chord][0] - 12), note(CHORDS[chord][0] - 12), next, 3.4, 0.11, 0.3, 0.09);
+        }
+        const [place, needs] = TUNE[steps % TUNE.length];
+        if (needs <= fullness) pluck(CHORDS[chord][place % 4] + 12 * (1 + Math.floor(place / 4)), stepAt, (0.034 + state.warmth * 0.016) * (steps % 8 === 0 ? 1.25 : 0.85 + Math.random() * 0.2));
+        steps += 1;
+        stepAt += 0.3 - state.drive * 0.06;
       }
-      if (dropAt < now - 1) dropAt = now;
-      while (dropAt < now + 0.15) {
-        if (Math.random() < 0.2 + state.warmth * 0.5) { const n = SCALE[Math.floor(Math.random() * 8)]; tone('sine', note(n), note(n), dropAt, 1.9, 0.028 + state.warmth * 0.02, 1, 0.02); }
-        dropAt += 0.7;
-      }
+      whaleAt -= dt;
+      if (whaleAt <= 0) { whaleAt = 26 + Math.random() * 22; if (state.danger < 0.2) whale(now); }
       if (breathAt < now - 6) breathAt = now + 1;
       if (state.playing && now >= breathAt) {
         breathAt = now + 3.8 - state.speed;
@@ -199,8 +237,17 @@ export function createSound(kit: Kit): Sound {
         bubbles(now + 1.25, 5, 0.03);
       }
     },
-    play(name, step = 0) {
+    play(name, step = 0, pan = 0, near = 1) {
       const now = ctx.currentTime + 0.005;
+      into = dry;
+      if (Math.abs(pan) > 0.04 || near < 0.98) {
+        const side = ctx.createStereoPanner();
+        side.pan.value = pan;
+        const far = ctx.createGain();
+        far.gain.value = near;
+        side.connect(far).connect(dry);
+        into = side;
+      }
       if (name === 'chime') { bell(19, now, 0.17, 2.6); bell(24, now + 0.16, 0.13, 2.4); bell(28, now + 0.32, 0.1, 2.2); }
       else if (name === 'still') tone('triangle', 200, 150, now, 0.12, 0.09, 0.1);
       else if (name === 'flare') { wash('lowpass', 3800, 240, now, 1, 0.55, 0.6, 0.008); tone('sine', 150, 44, now, 0.7, 0.5, 0.3); tone('triangle', 1250, 420, now, 0.5, 0.08, 0.8); }
@@ -233,6 +280,7 @@ export function createSound(kit: Kit): Sound {
       else if (name === 'ready') tone('sine', note(31), note(31), now, 0.3, 0.035, 0.6);
       else if (name === 'win') [0, 4, 7, 12, 16, 19, 24, 28].forEach((n, i) => bell(n + 7, now + i * 0.15, 0.13, 3));
       else [7, 4, 0, -5, -12].forEach((n, i) => tone('triangle', note(n), note(n - 0.4), now + i * 0.36, 2, 0.16, 0.9, 0.04));
+      into = dry;
     },
   };
 }

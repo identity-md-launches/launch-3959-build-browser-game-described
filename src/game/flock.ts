@@ -122,7 +122,7 @@ export class Flock {
     this.mesh.castShadow = true;
     this.mesh.frustumCulled = false;
     scene.add(this.mesh);
-    const haloMaterial = new THREE.MeshBasicMaterial({ map: glowTexture(kit), transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false });
+    const haloMaterial = new THREE.MeshBasicMaterial({ map: glowTexture(kit), transparent: true, opacity: 0.26, blending: THREE.AdditiveBlending, depthWrite: false });
     // Two for each: a soft ball of light around it, and the pool it throws on the sand.
     this.halo = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), haloMaterial, RULES.herd * 2);
     this.halo.frustumCulled = false;
@@ -407,7 +407,7 @@ export class Flock {
       this.matrix.scale(this.scale).setPosition(h.x, h.y, h.z);
       this.halo.setMatrixAt(i * 2, this.matrix);
       this.matrix.makeRotationX(-Math.PI / 2);
-      this.scale.setScalar(6 * pulse * h.shown);
+      this.scale.setScalar((h.state === 'penned' ? 3.2 : 5.4) * pulse * h.shown);
       this.matrix.scale(this.scale).setPosition(h.x, seabed(h.x, h.z) + 0.25, h.z);
       this.halo.setMatrixAt(i * 2 + 1, this.matrix);
       this.tint.copy(this.tones[i]).multiplyScalar(0.55 + h.glow * 0.45);
@@ -425,8 +425,8 @@ export class Flock {
     if (near > 0) {
       const x = lx / near;
       const z = lz / near;
-      this.light.position.lerp(this.ahead.set(x, seabed(x, z) + 3, z), 0.12);
+      this.light.position.lerp(this.ahead.set(x, seabed(x, z) + 4.4, z), 0.12);
     }
-    this.light.intensity += (Math.min(5, near) * 6.5 - this.light.intensity) * 0.08;
+    this.light.intensity += (Math.min(5, near) * 4.2 - this.light.intensity) * 0.08;
   }
 }

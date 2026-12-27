@@ -65,6 +65,9 @@ export const RULES = {
   ventFlow: 0.26,
   ventHolds: 0.8,
   ventRest: 34,
+  /** The moray with a seahorse in its jaws: slow enough to be caught. Then the seconds it stays in before it comes out again. */
+  morayCarry: 3.3,
+  morayRest: 17,
   jellyReach: 2.1,
   /** A jellyfish lit by a flare stings this many times further. */
   jellyLit: 1.9,

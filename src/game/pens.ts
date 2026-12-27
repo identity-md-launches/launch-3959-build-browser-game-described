@@ -28,7 +28,8 @@ export interface Pen {
 export interface Pens {
   list: Pen[];
   reset(): void;
-  update(dt: number, time: number): void;
+  /** focus is where the diver is. */
+  update(dt: number, time: number, focus: { x: number; z: number }): void;
 }
 
 const POSTS = 15;
@@ -46,7 +47,10 @@ export function buildPens(kit: Kit, scene: THREE.Scene, uniforms: SeaUniforms): 
   const netMaterial = new THREE.MeshStandardMaterial({ map: net, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.9 });
   const glow = glowTexture(kit);
   const list: Pen[] = [];
-  const parts: Array<{ lamp: THREE.MeshStandardMaterial; halo: THREE.MeshBasicMaterial; light: THREE.PointLight; gate: THREE.Mesh; group: THREE.Group; glow: number; lit: number; flash: number }> = [];
+  const parts: Array<{ lamp: THREE.MeshStandardMaterial; halo: THREE.MeshBasicMaterial; gate: THREE.Mesh; group: THREE.Group; glow: number; lit: number; flash: number }> = [];
+  // One lamp for all three, at whichever pen the diver is nearest: they are too far apart to be seen together.
+  const light = new THREE.PointLight(OPEN, 40, 20, 1.5);
+  scene.add(light);
   const post = new THREE.CylinderGeometry(0.13, 0.19, 2.6, 8);
   const stout = new THREE.CylinderGeometry(0.18, 0.26, 3.9, 10);
   const bulb = new THREE.SphereGeometry(0.36, 16, 12);
@@ -131,20 +135,18 @@ export function buildPens(kit: Kit, scene: THREE.Scene, uniforms: SeaUniforms): 
     const pool = new THREE.Mesh(new THREE.CircleGeometry(PEN_RADIUS * 1.5, 40).rotateX(-Math.PI / 2), halo);
     pool.position.y = 0.12;
     group.add(pool);
-    const light = new THREE.PointLight(OPEN, 60, 20, 1.7);
-    light.position.set(Math.sin(mouth) * 3, 4.2, Math.cos(mouth) * 3);
-    group.add(light);
     const gate = solid(arc(mouth - PEN_MOUTH, mouth + PEN_MOUTH, PEN_RADIUS, 0, 2.4, 0.15, 9), netMaterial);
     gate.scale.y = 0.02;
     list.push({ x: spot.x, z: spot.z, mouth, count: 0, closed: false, lit: false, wear: 0, jolt: 0, paid: false });
-    parts.push({ lamp, halo, light, gate, group, glow: 0, lit: 0, flash: 0 });
+    parts.push({ lamp, halo, gate, group, glow: 0, lit: 0, flash: 0 });
   }
 
   const color = new THREE.Color();
   return {
     list,
     reset() { list.forEach((p, i) => { p.count = 0; p.closed = false; p.wear = 0; p.jolt = 0; p.paid = false; p.lit = i === FIRST_PEN; }); },
-    update(dt, time) {
+    update(dt, time, focus) {
+      let near = Infinity;
       list.forEach((pen, i) => {
         const p = parts[i];
         const want = pen.closed ? 1 : 0;
@@ -160,11 +162,16 @@ export function buildPens(kit: Kit, scene: THREE.Scene, uniforms: SeaUniforms): 
         const breath = 1 + Math.sin(time * 1.7 + i * 2) * 0.12;
         const fill = (0.6 + (pen.count / RULES.penHolds) * 0.7) * (0.22 + p.lit * 0.78);
         p.lamp.emissive.copy(color);
-        p.lamp.emissiveIntensity = 2.1 * breath + p.flash * 2;
+        p.lamp.emissiveIntensity = 1.7 * breath + p.flash * 2;
         p.halo.color.copy(color);
         p.halo.opacity = (0.22 + p.flash * 0.3) * fill * breath;
-        p.light.color.copy(color);
-        p.light.intensity = 52 * fill * breath + p.flash * 160;
+        const away = Math.hypot(pen.x - focus.x, pen.z - focus.z);
+        if (away < near) {
+          near = away;
+          light.position.set(pen.x + Math.sin(pen.mouth) * 3, seabed(pen.x, pen.z) + 5.4, pen.z + Math.cos(pen.mouth) * 3);
+          light.color.copy(color);
+          light.intensity = 34 * fill * breath + p.flash * 90;
+        }
         p.gate.scale.y = 0.02 + Math.max(p.glow, 1 - p.lit) * 0.98;
       });
     },

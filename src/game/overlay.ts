@@ -31,6 +31,22 @@ export function clearOverlay(canvas: HTMLCanvasElement): void {
   if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
 }
 
+/** The words, on a dark plate that keeps them readable over anything the sea does behind them. */
+function words(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, wide: number, line: number): void {
+  const ink = ctx.fillStyle;
+  const w = wide + 12;
+  const h = line + 1;
+  const r = h / 2;
+  ctx.fillStyle = 'rgba(2, 16, 22, 0.8)';
+  ctx.beginPath();
+  ctx.arc(x - w / 2 + r, y, r, Math.PI / 2, Math.PI * 1.5);
+  ctx.arc(x + w / 2 - r, y, r, -Math.PI / 2, Math.PI / 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = ink;
+  ctx.fillText(text, x, y + 0.5);
+}
+
 interface Box { x: number; y: number; w: number; h: number }
 
 export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera: THREE.PerspectiveCamera, markers: Marker[], floaters: Floater[], still: boolean): void {
@@ -48,7 +64,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera
   ctx.font = `600 ${wide ? 15 : 13}px ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif`;
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
-  const line = wide ? 20 : 18;
+  const line = wide ? 22 : 20;
   const placed: Box[] = [];
   const clash = (b: Box): boolean => placed.some((p) => Math.abs(p.x - b.x) < (p.w + b.w) / 2 && Math.abs(p.y - b.y) < (p.h + b.h) / 2);
 
@@ -61,13 +77,12 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera
     const w = ctx.measureText(f.text).width;
     const x = (point.x * 0.5 + 0.5) * layout.width;
     const y = (0.5 - point.y * 0.5) * layout.height - (still ? 0 : f.age * 34);
-    const box: Box = { x, y, w: w + 8, h: line };
-    if (x - w / 2 < left || x + w / 2 > right || y < high + line || y > low - line || clash(box)) continue;
+    const box: Box = { x, y, w: w + 16, h: line + 4 };
+    if (x - w / 2 - 6 < left || x + w / 2 + 6 > right || y < high + line || y > low - line || clash(box)) continue;
     placed.push(box);
     ctx.globalAlpha = Math.min(1, (FLOAT_TIME - f.age) * 2.5);
     ctx.fillStyle = f.color;
-    ctx.strokeText(f.text, x, y);
-    ctx.fillText(f.text, x, y);
+    words(ctx, f.text, x, y, w, line);
   }
   ctx.globalAlpha = 1;
 
@@ -88,12 +103,11 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera
 
     if (inside) {
       // In view: only the words, over the thing itself.
-      const box: Box = { x: Math.max(left + textWide / 2, Math.min(right - textWide / 2, sx)), y: Math.max(high + line / 2, sy), w: textWide + 8, h: line };
+      const box: Box = { x: Math.max(left + 6 + textWide / 2, Math.min(right - 6 - textWide / 2, sx)), y: Math.max(high + line / 2, sy), w: textWide + 16, h: line + 4 };
       if (clash(box)) continue;
       placed.push(box);
       ctx.textAlign = 'center';
-      ctx.strokeText(marker.text, box.x, box.y);
-      ctx.fillText(marker.text, box.x, box.y);
+      words(ctx, marker.text, box.x, box.y, textWide, line);
       continue;
     }
 
@@ -117,13 +131,13 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera
       if (!textWide) { box = { x: sx, y: sy, w: size * 2 + 4, h: size * 2 + 4 }; return; }
       if (onSide) {
         const way = dx > 0 ? -1 : 1;
-        textX = sx + way * (reach + 6 + textWide / 2);
+        textX = sx + way * (reach + 12 + textWide / 2);
         textY = sy;
-        box = { x: sx + way * (textWide / 2 + 6), y: sy, w: textWide + 34, h: line };
+        box = { x: sx + way * (textWide / 2 + 9), y: sy, w: textWide + 44, h: line + 4 };
       } else {
-        textX = Math.max(left + textWide / 2, Math.min(right - textWide / 2, sx));
-        textY = sy + (dy > 0 ? -1 : 1) * (reach + 10);
-        box = { x: textX, y: (sy + textY) / 2, w: Math.max(textWide, 20) + 8, h: line + 22 };
+        textX = Math.max(left + 6 + textWide / 2, Math.min(right - 6 - textWide / 2, sx));
+        textY = sy + (dy > 0 ? -1 : 1) * (reach + 13);
+        box = { x: textX, y: (sy + textY) / 2, w: Math.max(textWide, 20) + 16, h: line + 26 };
       }
     };
     settle();
@@ -153,8 +167,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera
     ctx.restore();
     if (textWide) {
       ctx.textAlign = 'center';
-      ctx.strokeText(marker.text, textX, textY);
-      ctx.fillText(marker.text, textX, textY);
+      words(ctx, marker.text, textX, textY, textWide, line);
     }
   }
 }

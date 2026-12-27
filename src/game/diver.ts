@@ -97,9 +97,9 @@ export function buildDiver(kit: Kit, scene: THREE.Scene): Diver {
   add(new THREE.CylinderGeometry(0.06, 0.13, 0.09, 10), steel, reaching, -0.2, 0.14, 1.26);
   body.scale.setScalar(1.32);
 
-  const lantern = new THREE.PointLight(0xffc27a, 46, 17, 1.6);
+  const lantern = new THREE.PointLight(0xffc27a, 34, 18, 1.45);
   scene.add(lantern);
-  const beam = new THREE.SpotLight(0xffe2b0, 190, 24, 0.44, 0.75, 1.5);
+  const beam = new THREE.SpotLight(0xffe2b0, 120, 24, 0.44, 0.75, 1.5);
   scene.add(beam, beam.target);
   const lampAt = new THREE.Vector3();
   let stroke = 0;
@@ -126,10 +126,11 @@ export function buildDiver(kit: Kit, scene: THREE.Scene): Diver {
       head.rotation.y = Math.sin(pose.time * 0.7) * 0.14;
       reaching.rotation.set(-0.1 - pose.ringing * 0.35 * Math.sin(pose.ringing * 26), Math.sin(pose.time * 1.1) * 0.05 + pose.ringing * 0.3, 0);
       trailing.rotation.y = Math.sin(stroke * 0.5) * 0.16;
-      lampGlass.emissiveIntensity = 2.4 + pose.ringing * 3.5;
+      lampGlass.emissiveIntensity = 1.9 + pose.ringing * 1.5;
       group.updateMatrixWorld(true);
       lamp.getWorldPosition(lampAt);
-      lantern.position.set(lampAt.x, lampAt.y + 0.5, lampAt.z);
+      // Held above the lamp it stands for, so what swims beside it is lit and not burnt out.
+      lantern.position.set(lampAt.x, lampAt.y + 2.4, lampAt.z);
       beam.position.copy(lampAt);
       const yaw = group.rotation.y;
       beam.target.position.set(lampAt.x + Math.sin(yaw) * 9, lampAt.y - 3.4, lampAt.z + Math.cos(yaw) * 9);

@@ -11,7 +11,7 @@ import type { Flock, Horse } from './flock';
 import type { Jellies } from './jelly';
 import type { Pen } from './pens';
 import { taperTube } from './shapes';
-import { eelTextures } from './textures';
+import { eelTextures, spotTexture } from './textures';
 
 export type EelMood = 'den' | 'prowl' | 'coil' | 'strike' | 'carry' | 'recoil' | 'flee' | 'slip' | 'stun';
 
@@ -82,12 +82,17 @@ export class Eel {
   private along = new THREE.Vector3();
   private point = new THREE.Vector3();
   private eye: THREE.MeshStandardMaterial;
+  /** Its lights run brighter as it hunts and flare as it coils. */
+  private skin: THREE.MeshStandardMaterial;
 
   constructor(kit: Kit, scene: THREE.Scene) {
     const hide = eelTextures(kit);
     hide.map.repeat.set(2, 1);
     hide.bump.repeat.set(2, 1);
-    const skin = new THREE.MeshStandardMaterial({ map: hide.map, bumpMap: hide.bump, bumpScale: 1.6, roughness: 0.36, envMapIntensity: 1.6, side: THREE.DoubleSide, emissive: 0x2a3a12, emissiveMap: hide.map, emissiveIntensity: 1.6 });
+    const spots = spotTexture(kit);
+    spots.repeat.set(1, 4);
+    const skin = new THREE.MeshStandardMaterial({ map: hide.map, bumpMap: hide.bump, bumpScale: 1.6, roughness: 0.36, envMapIntensity: 1.6, side: THREE.DoubleSide, emissive: 0xff5f78, emissiveMap: spots, emissiveIntensity: 1 });
+    this.skin = skin;
     const gum = new THREE.MeshStandardMaterial({ color: 0xa03a4a, map: hide.bump, roughness: 0.4 });
     const bone = new THREE.MeshStandardMaterial({ color: 0xf4efda, map: hide.bump, roughness: 0.35, emissive: 0x605a48 });
     this.eye = new THREE.MeshStandardMaterial({ color: 0x101800, map: hide.bump, emissive: 0xd6ff3a, emissiveIntensity: 3 });
@@ -294,7 +299,7 @@ export class Eel {
       if (this.wait <= 0) { this.mood = 'prowl'; this.rethink = 0; }
     } else if (this.mood === 'carry') {
       if (c.diverKicking && toDiver < 2.6) { this.letGo(events); this.mood = 'flee'; return; }
-      if (this.swim(dt, DEN.x, DEN.z, 3.9 * Math.sqrt(c.pace), 2.6) < 1.8) {
+      if (this.swim(dt, DEN.x, DEN.z, RULES.morayCarry * Math.sqrt(c.pace), 2.6) < 1.8) {
         const h = this.held;
         this.held = null;
         if (h) { h.state = 'gone'; events.eats(h); }
@@ -371,7 +376,7 @@ export class Eel {
     this.heading = turnTo(this.heading, denYaw, 6 * dt);
     this.x += Math.sin(denYaw) * 6 * dt;
     this.z += Math.cos(denYaw) * 6 * dt;
-    if (this.wait <= 0) this.hide(12 / pace);
+    if (this.wait <= 0) this.hide(RULES.morayRest / pace);
   }
 
   /** It cannot pass through a pen or a boulder, and it swims round a jellyfish unless it is striking. */
@@ -452,11 +457,13 @@ export class Eel {
     this.head.rotation.set(this.mood === 'coil' ? -0.12 : 0, this.heading, Math.sin(this.wave) * 0.05);
     const gape = this.mood === 'stun' ? 0.7 : this.mood === 'coil' ? 0.5 : this.mood === 'strike' ? 0.8 : this.mood === 'carry' ? 0.42 : 0.12 + Math.sin(this.wave * 0.7) * 0.06;
     this.jaw.rotation.x += (gape - this.jaw.rotation.x) * Math.min(1, dt * 12);
+    this.skin.emissiveIntensity = this.mood === 'stun' ? 0.25 + Math.random() * 0.8 : 2.1 + Math.sin(this.wave * 0.8) * 0.5 + this.warning * 3;
     this.eye.emissiveIntensity = this.mood === 'stun' ? 0.3 : 2.4 + this.warning * 5;
   }
+
+  /** A point along its length, 0 at the head and 1 at the tail. */
+  along01(t: number): THREE.Vector3 { return this.spine[Math.round(t * LINKS)]; }
 
   /** How near it is to its den, for the marker: metres left to carry. */
   get homeward(): number { return Math.hypot(this.x - DEN.x, this.z - DEN.z); }
 }
-
-export const EEL_BITE = RULES.bite;

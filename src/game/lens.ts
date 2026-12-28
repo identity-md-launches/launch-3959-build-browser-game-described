@@ -68,6 +68,14 @@ export function createLens(kit: Kit, scene: THREE.Scene, camera: THREE.Perspecti
   let wide = 0;
   let tall = 0;
   let composer: EffectComposer | null = null;
+  let samples = 0;
+  /** Let go of the whole chain: its buffers, and those of each pass in it. */
+  const drop = (): void => {
+    if (!composer) return;
+    for (const pass of composer.passes) pass.dispose();
+    composer.dispose();
+    composer = null;
+  };
   return {
     hurt: uniforms.uHurt,
     tide: uniforms.uTide,
@@ -83,10 +91,17 @@ export function createLens(kit: Kit, scene: THREE.Scene, camera: THREE.Perspecti
       s.w *= Math.max(0, 1 - dt * 3);
     },
     render(renderer) {
-      if (kit.quality === 'low') { renderer.render(scene, camera); return; }
+      if (kit.quality === 'low') { drop(); renderer.render(scene, camera); return; }
       renderer.getDrawingBufferSize(size);
+      const smooth = kit.quality === 'high' ? 4 : 0;
+      if (smooth !== samples) drop();
       if (!composer) {
-        composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: kit.quality === 'high' ? 4 : 0 }));
+        samples = smooth;
+        wide = size.x;
+        tall = size.y;
+        composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(wide, tall, { type: THREE.HalfFloatType, samples }));
+        // Sizes here are already in pixels of the drawing buffer. Left alone, the composer would multiply them by the screen's pixel ratio again.
+        composer.setPixelRatio(1);
         composer.addPass(new RenderPass(scene, camera));
         composer.addPass(new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.42, 0.55, 1.05));
         composer.addPass(new ShaderPass(new THREE.ShaderMaterial({ uniforms, vertexShader: VERTEX, fragmentShader: FRAGMENT })));

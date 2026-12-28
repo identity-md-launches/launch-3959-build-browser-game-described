@@ -133,7 +133,11 @@ function setup(kit: Kit): Game {
   const told = new Set<string>();
   const floaters: Floater[] = [];
 
-  const word = (input: InputState, keyboard: string, pad: string, touch: string): string => (input.device === 'touch' ? touch : input.device === 'gamepad' ? pad : keyboard);
+  /** What the player is holding, so a hint can name the control it means. */
+  let device: InputState['device'] = 'keyboard';
+  const word = (keyboard: string, pad: string, touch: string): string => (device === 'touch' ? touch : device === 'gamepad' ? pad : keyboard);
+  const kickInto = (): string => word('Press Shift to kick into it', 'Press B to kick into it', 'Tap Kick to dash into it');
+  const flareOrKick = (): string => word('Press G to flare it or Shift to kick into it', 'Pull the left trigger to flare it or press B to kick into it', 'Tap Flare, or Kick to dash into it');
   /** 0 in slack water, rising to 1 over the last 40 seconds, and 1 while the nets have to hold. */
   const turn = (): number => (turningTide ? 1 : Math.min(0.85, Math.max(0, 1 - tide / 40)));
 
@@ -183,14 +187,14 @@ function setup(kit: Kit): Game {
     leaves() { from('leaves', eel.x, eel.z); if (taught < 3) { taught = 3; say('The moray is out. It goes for seahorses that stray far from you.', 5); } else if (turningTide) say('The moray is out. It wants the nets.', 3); },
     coils(atDiver, atPen) {
       from('coil', eel.x, eel.z);
-      if (atPen) teach('net', 'It coils in front of a net before it rams it. Flare it, or kick into it.');
-      else if (atDiver) teach('parry', 'It coils before it strikes. Kick into it then and it breaks off.');
+      if (atPen) teach('net', `It coils in front of a net before it rams it. ${flareOrKick()}.`);
+      else if (atDiver) teach('parry', `It coils before it strikes. ${kickInto()} then and it breaks off.`);
     },
     strikes() { from('strike', eel.x, eel.z); silt(eel.x, eel.z, 14); life.startle(eel.x, eel.z, 10); },
     catches(horse) {
       from('catch', horse.x, horse.z);
       particles.burst(horse.x, horse.y, horse.z, 26, 4, 0.8, 0.3, 2, 0.6, 0.4);
-      say('The moray has one. Flare or kick into it before it gets home.', 4.5);
+      say(`The moray has one. ${flareOrKick()} before it gets home.`, 4.5);
     },
     drops(horse) {
       rescued += 1;
@@ -279,11 +283,11 @@ function setup(kit: Kit): Game {
     closed -= 1;
     for (const h of out) particles.burst(h.x, h.y, h.z, 20, 4, 0.9, 0.28, 2, 1, 0.5);
     from('burst', pen.x, pen.z);
-    say(`The ${PEN_NAMES[index]} pen is ${how} open and two are out. ${turningTide ? 'Herd them back in before the tide clock runs out.' : 'Herd them back in.'}`, 5);
+    say(`The ${PEN_NAMES[index]} pen is ${how} open and two are out. ${turningTide ? 'Herd them back in before the reseal clock runs out.' : 'Herd them back in.'}`, 5);
   };
 
   const crabEvents: CrabEvents = {
-    sets(pen, name) { from('crab', crab.x, crab.z); say(`A crab is going for the ${name} net. Kick into it. Light does not scare it.`, 5); },
+    sets(pen, name) { from('crab', crab.x, crab.z); say(`A crab is going for the ${name} net. ${kickInto()}. Light does not scare it.`, 5); },
     snips() {
       const near = Math.max(0, 1 - Math.hypot(crab.x - player.x, crab.z - player.z) / 40);
       if (near > 0.1) from('snip', crab.x, crab.z);
@@ -571,7 +575,8 @@ function setup(kit: Kit): Game {
         flash.position.set(player.x, player.y + 6, player.z);
         lens.shock(player, 1);
         life.startle(player.x, player.z, 13);
-        flash.intensity = kit.reducedMotion ? 90 : 300;
+        // Less motion means no flash of light: the ring and the sparks show it went off.
+        flash.intensity = kit.reducedMotion ? 0 : 300;
         sound.play('flare');
         particles.burst(player.x, player.y, player.z, 70, 13, 0.8, 0.26, 1.4, 2, 2.1);
         flock.scatter(player.x, player.z, 6, 1.1);
@@ -606,7 +611,7 @@ function setup(kit: Kit): Game {
         sound.play('sting');
         float(player.x, player.y + 1.4, player.z, 'Stung, air lost', ROSE);
         particles.burst(player.x, player.y, player.z, 40, 6, 0.9, 0.28, 1.1, 0.7, 2.2);
-        teach('shove', 'Kick beside a jellyfish and the wake shoves it away.');
+        teach('shove', `${word('Press Shift to kick', 'Press B to kick', 'Tap Kick')} beside a jellyfish and the wake shoves it away.`);
       }
     }
     health = Math.max(0, health);
@@ -619,7 +624,7 @@ function setup(kit: Kit): Game {
   };
 
   /** Moves the run on: waves, hazards and the turn of the tide. */
-  const direct = (dt: number, input: InputState): void => {
+  const direct = (dt: number): void => {
     chainFor = Math.max(0, chainFor - dt);
     if (chainFor <= 0) chain = 0;
     const filled = pens.list.filter((p) => p.paid).length;
@@ -631,7 +636,7 @@ function setup(kit: Kit): Game {
     }
     if (filled >= 1) {
       jellies.bring(best >= 16 ? water.jellies[1] : water.jellies[0], player.x, player.z);
-      teach('jelly', 'Jellyfish drift with the tide and sting. Lead the herd round them, or shove them off with a kick.');
+      teach('jelly', `Jellyfish drift with the tide and sting. Lead the herd round them, or ${word('press Shift', 'press B', 'tap Kick')} beside one to shove it off.`);
     }
     // Never leave the player with an unlit pen and nothing to herd.
     if (wavesIn === 1 && loose === 0) { for (const p of pens.list) p.lit = true; bring(1); }
@@ -650,8 +655,8 @@ function setup(kit: Kit): Game {
 
     // The opening, a thing at a time: drive one in, then the chime, then the lantern.
     if (taught === 0 && time > 0.4) { taught = 1; say('Swim at a seahorse and it backs away. Drive it west, into the lit pen.', 7); }
-    if (taught < 2 && time > 13) teach('call', `${word(input, 'Click or press F', 'Pull the right trigger', 'Tap Chime')} to ring the chime. The nearest four follow it.`);
-    if (best >= 3 || time > 45) teach('lure', `${word(input, 'Hold E', 'Hold X', 'Hold Lantern')} and everything near follows for as long as you hold it. It burns air and draws the moray.`);
+    if (taught < 2 && time > 13) teach('call', `${word('Click or press F', 'Pull the right trigger', 'Tap Chime')} to ring the chime. The nearest four follow it.`);
+    if (best >= 3 || time > 45) teach('lure', `${word('Hold E', 'Hold X', 'Hold Lantern')} and everything near follows for as long as you hold it. It burns air and draws the moray.`);
     quiet -= dt;
     const lesson = lessons[0];
     if (quiet <= 0 && lesson) { lessons.shift(); say(lesson, 5.5); }
@@ -673,7 +678,9 @@ function setup(kit: Kit): Game {
     hud.meter('air', 'Air', health);
     hud.meter('chime', 'Chime', chime);
     hud.meter('flare', 'Flares', flares / RULES.flareCharges);
-    hud.counter('tide', 'Tide turns', turningTide && shut ? null : clockText(tide));
+    hud.counter('tide', 'Tide turns', turningTide ? null : clockText(tide));
+    // A net open during the hold runs a clock of its own: the time left to shut it.
+    hud.counter('reseal', 'Reseal in', turningTide && !shut ? clockText(tide) : null);
     hud.counter('hold', 'Hold for', turningTide ? clockText(hold) : null);
     hud.counter('spare', 'Can lose', String(Math.max(0, RULES.herd - eaten - NEEDED)));
     hud.counter('score', 'Score', String(score));
@@ -692,8 +699,8 @@ function setup(kit: Kit): Game {
       else if (turningTide) markers.push({ x: pen.x, y: 5.4, z: pen.z, kind: 'shut', text: pen.wear > 0 ? `Net torn, ${metres} m` : `Net shut, ${metres} m` });
     }
     if (health < 0.62) {
-      // The nearest vent that is blowing.
-      const near = vents.list.filter((v) => v.rest <= 0 && v.left > 0.2).map((v) => ({ v, d: Math.hypot(v.x - player.x, v.z - player.z) })).sort((a, b) => a.d - b.d)[0];
+      // The nearest vent that still gives air: any that has not run dry, as in Vents.breathe.
+      const near = vents.list.filter((v) => v.rest <= 0).map((v) => ({ v, d: Math.hypot(v.x - player.x, v.z - player.z) })).sort((a, b) => a.d - b.d)[0];
       if (near && near.d > RULES.ventReach) markers.push({ x: near.v.x, y: 1.6, z: near.v.z, kind: 'vent', text: `Air ${Math.round(near.d)} m` });
     }
     const loose = flock.horses.filter((h) => h.state === 'free').map((h) => ({ h, d: Math.hypot(h.x - player.x, h.z - player.z) })).sort((a, b) => a.d - b.d);
@@ -734,6 +741,7 @@ function setup(kit: Kit): Game {
       placeCamera(0, true, false);
     },
     update(step, input) {
+      device = input.device;
       // A blow that lands holds the moment for a tenth of a second.
       const dt = slow > 0 ? step * 0.25 : step;
       slow = Math.max(0, slow - step);
@@ -768,7 +776,7 @@ function setup(kit: Kit): Game {
       eelContext.ramming = turningTide;
       eel.update(dt, eelContext, events);
       crab.update(dt, pens.list, best >= 12, water.snip, turningTide ? water.crabRest * 0.8 : water.crabRest, crabEvents);
-      direct(dt, input);
+      direct(dt);
 
       placeCamera(dt, false, false);
       animate(dt, speed);

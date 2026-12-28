@@ -30,7 +30,7 @@ One idea carries the look: **warm light in cold water**. Anything the player wan
 | Slack water | Start | Only the west pen is lit. Ten seahorses near it. The moray stays in until four are penned or 40 s pass |
 | The ebb | First pen full | Other two pens light, ten more seahorses to the east, jellyfish drift in |
 | The race | 14 penned, or two or fewer loose | Last ten come in by the den. A crab from 12 penned, more jellyfish from 16. The moray speeds up with every seahorse penned |
-| The turn | All three pens full | Hold every net shut for 35 s while the moray rams them. The hold waits while a net is open, and a last tide clock runs instead |
+| The turn | All three pens full | Hold every net shut for 35 s while the moray rams them. The hold waits while a net is open, and the reseal clock runs instead |
 
 Losing: out of air, the tide clock at zero, or fewer than 24 seahorses left.
 
@@ -106,18 +106,18 @@ Forms are round and weathered; only the pens are regular.
 | Bloom and picture pass | Yes, smoothed | Yes | No |
 | Triangles in one title view | 1.13 million | 1.01 million | 0.51 million |
 
-The setting can be changed during a run. Growth is set out in squares of the seabed, so squares out of view are not drawn.
+Post-processing buffers are exactly the size of the drawing buffer. The chain is rebuilt when smoothing changes and freed at low quality. The setting can be changed during a run. Growth is set out in squares of the seabed, so squares out of view are not drawn.
 
 ## Components
 
 - **Pen**: ring of posts and net, radius 5 m, mouth facing the middle of the cove. States: waiting (dark, shut), open, filling (brighter), full (net drawn, sea green), struck (shakes, rose).
 - **Rings** (`makeRing`): one bright line with a faint haze inside. Amber for the chime (13 m), beaded amber for the lantern (11 m), white for the flare (11 m), beaded rose round a coiling moray, violet when it is stung, green from a pen that fills.
 - **Moray**: two rows of rose lights down its back that brighten as it coils. Kelp thins over it, but less than over the diver.
-- **Meters**: Air, Chime, Flares. **Counters**: Tide turns, Can lose, Score, and Hold for while the tide turns.
-- **Edge arrow**: pens, moray, crab and the nearest vent (when air is under 62%) with words, seahorses without.
+- **Meters**: Air, Chime, Flares. **Counters**: Tide turns, Can lose, Score. Once the tide is turning, Hold for takes the place of Tide turns, and Reseal in shows beside it while a net is open.
+- **Edge arrow**: pens, moray, crab and the nearest vent that has not run dry (when air is under 62%) with words, seahorses without.
 - **Rising words**: what each act was worth, for 1.5 s.
-- **Lessons**: said once a run, one at a time, only when nothing urgent is showing.
-- **Reduced motion**: no camera shake, roll, zoom, water bend, ripples, blinking, throbbing or held blows; flashes are dimmed.
+- **Lessons**: said once a run, one at a time, only when nothing urgent is showing. A lesson or warning that asks for a chime, lantern, kick or flare names the key, button or touch control of the device in use.
+- **Reduced motion**: no camera shake, roll, zoom, water bend, ripples, blinking, throbbing or held blows. A flare and a pen that lights or fills throw no flash of light on the scene; their rings and sparks still show.
 
 ## Sound
 
@@ -162,6 +162,26 @@ Browser: headless Chromium with a software GPU. "Scripted player" means a progra
 | Frame cost against stage 2, same software GPU, 1280x720 | 382 / 391 / 420 ms against 382 / 408 / 422 ms in three scenes |
 | Design probe (`taste.mjs`) at 320, 390, 1440 | 14 of 16 passed; see findings |
 
+### Revision checks
+
+Each reported defect was reproduced in the build before the change, then run again after it. Same browser; the game was set to the reported state through a scratch build that is not delivered.
+
+| Check | Before | After |
+| --- | --- | --- |
+| Main buffer, 390x844 at 2x, High (drawing buffer 780x1688) | 1560x3376, 4 samples | 780x1688, 4 samples |
+| The same after switching to Medium (585x1266) | 1170x2532, 4 samples | No multisampled buffer |
+| High to Medium and back four times | - | Textures and shaders in memory did not grow |
+| Flare with Reduce motion, mean green in the first frame | 112 to 141 | 112 to 115, from the ring and sparks |
+| Pen fills with Reduce motion, its lamp in the first frame | 23 to 109 | Stays at 23 |
+| Herded seahorse crossing an open mouth, 24 starts at 30 / 20 frames a second | 7 / 15 thrown back | None |
+| Low air, 3.3 m from a vent at 19% | No Air marker | "Air 3 m"; gone once the vent is dry |
+| Net opened during the hold | "Tide turns" | "Reseal in", gone when shut |
+| Kick and flare hints on keyboard, touch, controller | Named no control | Name the control |
+| Read-outs with that extra counter at 1280x720, 390x844, 844x390 | - | No overlap, nothing off view |
+| Scripted keyboard, 5 full runs and 3 begun at the hold | - | No errors, progress never fell; the 3 holds were won |
+
+The five full runs, played by a simpler script than the one above, were all lost (6 to 16 penned). They check that a run is sound, not its balance.
+
 ### Better Interface coverage
 
 | Domain | Status |
@@ -176,13 +196,18 @@ Browser: headless Chromium with a software GPU. "Scripted player" means a progra
 ### Findings
 
 - Fixed, high: some title and end views turned white. Rock geometry has points with no normal; the light there was not a number and the bloom spread it (`src/game/shading.ts:9`).
-- Fixed, high: a keyboard player swimming straight at a rock stopped dead, and could run out of air there. The diver now slides round (`src/game/index.ts:531`).
+- Fixed, high: a keyboard player swimming straight at a rock stopped dead, and could run out of air there. The diver now slides round (`src/game/index.ts`, `swim`).
 - Fixed, high: the moray got home and came back too fast to answer, and most losses were to it alone (`src/game/layout.ts:69`).
 - Fixed, medium: the lantern and pens burned nearby seahorses to white (`src/game/diver.ts`, `src/game/pens.ts:51`).
 - Fixed, medium: the moray could not be seen in kelp (`src/game/eel.ts`, `src/game/shading.ts:71`).
 - Fixed, medium: labels had an outline only, and were weak over bright sand (`src/game/overlay.ts:35`).
 - Fixed, medium: sound had no limiter (`src/game/audio.ts:45`).
-- Fixed, low: animals' shaders were built when they first came out, which can stall a frame (`src/game/index.ts:857`).
+- Fixed, low: animals' shaders were built when they first came out, which can stall a frame (`src/game/index.ts`, end of `setup`).
+- Fixed, high: post-processing buffers were twice the size they should be on a 2x screen, and kept their smoothing at Medium (`src/game/lens.ts`, `render`).
+- Fixed, high: a flare, and a pen lighting or filling, flashed the scene with Reduce motion on (`src/game/index.ts`, `tools`; `src/game/pens.ts`, `update`).
+- Fixed, medium: at 30 frames a second a pen could throw back a seahorse in its open mouth (`src/game/pens.ts`, `netPush`).
+- Fixed, medium: the Air marker left out vents that still gave air, and the reseal deadline was called another turn of the tide (`src/game/index.ts`, `readouts`).
+- Fixed, low: hints asked for a kick or a flare without naming the control (`src/game/index.ts`).
 - Open, platform file: `index.html` has no favicon, description, `og:title` or `og:image`, and its title is "Game" until the kit sets it. The brief forbids editing it.
 - Open, platform file: the kit's panel has both a border and a shadow (`src/platform/shell.css`).
 

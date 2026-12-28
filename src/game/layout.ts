@@ -8,6 +8,8 @@ export const REACH = 50;
 export const START = { x: 0, z: 27 };
 export const DEN = { x: 36, z: -34 };
 export const PEN_RADIUS = 5;
+/** A herded seahorse this near the centre of an open pen is penned. */
+export const PEN_TAKES = PEN_RADIUS - 1.1;
 /** Half the angle of a pen's mouth, as seen from its centre. */
 export const PEN_MOUTH = 0.62;
 export const PEN_SPOTS: Array<{ x: number; z: number }> = [{ x: -2, z: -38 }, { x: -35, z: 17 }, { x: 36, z: 15 }];

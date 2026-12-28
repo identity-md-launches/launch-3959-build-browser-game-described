@@ -4,7 +4,7 @@
 // whose turn has not come is shut and dark. A net can be cut or rammed open.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
-import { FIRST_PEN, PEN_MOUTH, PEN_RADIUS, PEN_SPOTS, RULES, seabed } from './layout';
+import { FIRST_PEN, PEN_MOUTH, PEN_RADIUS, PEN_SPOTS, PEN_TAKES, RULES, seabed } from './layout';
 import { sea, type SeaUniforms } from './shading';
 import { glowTexture, makeRng, netTexture, woodTextures } from './textures';
 
@@ -170,7 +170,7 @@ export function buildPens(kit: Kit, scene: THREE.Scene, uniforms: SeaUniforms): 
           near = away;
           light.position.set(pen.x + Math.sin(pen.mouth) * 3, seabed(pen.x, pen.z) + 5.4, pen.z + Math.cos(pen.mouth) * 3);
           light.color.copy(color);
-          light.intensity = 34 * fill * breath + p.flash * 90;
+          light.intensity = 34 * fill * breath + (kit.reducedMotion ? 0 : p.flash * 90);
         }
         p.gate.scale.y = 0.02 + Math.max(p.glow, 1 - p.lit) * 0.98;
       });
@@ -185,7 +185,8 @@ export function netPush(pen: Pen, x: number, z: number, mayEnter: boolean): { x:
   const d = Math.hypot(dx, dz);
   const wall = PEN_RADIUS + 0.7;
   if (d > wall || d < 0.001) return null;
-  if (mayEnter && pen.lit && !pen.closed && d > PEN_RADIUS - 1.2) {
+  // The mouth is open a step further in than where a pen takes a seahorse, so one that crosses in a single long step is taken and not thrown back.
+  if (mayEnter && pen.lit && !pen.closed && d > PEN_TAKES - 0.6) {
     let off = (Math.atan2(dx, dz) - pen.mouth) % (Math.PI * 2);
     if (off > Math.PI) off -= Math.PI * 2;
     if (off < -Math.PI) off += Math.PI * 2;

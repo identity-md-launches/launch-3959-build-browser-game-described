@@ -5,7 +5,7 @@
 // diver brushes it awake.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
-import { BOULDERS, HERD_WAVES, kelpAt, PEN_RADIUS, REACH, RULES, seabed } from './layout';
+import { BOULDERS, HERD_WAVES, kelpAt, PEN_RADIUS, PEN_TAKES, REACH, RULES, seabed } from './layout';
 import { netPush, type Pen } from './pens';
 import { sea, type SeaUniforms } from './shading';
 import { merged, painted, taperTube } from './shapes';
@@ -323,7 +323,7 @@ export class Flock {
       const dz = pen.z - h.z;
       const d = Math.hypot(dx, dz);
       if (!c.playing || !pen.lit || pen.closed || h.stirred <= 0 || d > PEN_RADIUS + 6.5) return;
-      if (d < PEN_RADIUS - 1.1) {
+      if (d < PEN_TAKES) {
         h.state = 'penned';
         h.pen = index;
         h.slot = pen.count;
